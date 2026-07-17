@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 use App\Mail\UserResetPasswordMail;
 use Illuminate\Support\Facades\Mail;
 use Laravel\Sanctum\HasApiTokens;
+use Laravel\Socialite\Facades\Socialite;
 
 
 class AuthController extends Controller
@@ -324,5 +325,63 @@ $user = Auth::user();
     public function user()
     {
         return response()->json(Auth::user());
+    }
+
+    // Step 1: frontend fetches the Google consent URL and navigates to it itself.
+    public function redirectToGoogle()
+    {
+        $url = Socialite::driver('google')->redirect()->getTargetUrl();
+
+        return response()->json(['url' => $url]);
+    }
+
+    // Step 2: Google redirects the browser here after consent. Finds a user
+    // by google_id, else links an existing account by matching email, else
+    // creates a brand-new one through the same org/role setup register() uses.
+    public function handleGoogleCallback(Request $request)
+    {
+        try {
+            $googleUser = Socialite::driver('google')->user();
+        } catch (\Exception $e) {
+            return redirect('/auth?error=google_failed');
+        }
+
+        $user = User::where('google_id', $googleUser->getId())->first();
+
+        if (!$user) {
+            $user = User::where('email', $googleUser->getEmail())->first();
+            if ($user) {
+                $user->google_id = $googleUser->getId();
+                $user->save();
+            }
+        }
+
+        if (!$user) {
+            [$firstName, $lastName] = array_pad(explode(' ', $googleUser->getName() ?? '', 2), 2, '');
+
+            $user = User::create([
+                'email' => $googleUser->getEmail(),
+                'google_id' => $googleUser->getId(),
+                'password' => null,
+                'first_name' => $firstName,
+                'last_name' => $lastName,
+            ]);
+
+            $organization = Organization::create([
+                'name' => ($firstName ?: $googleUser->getEmail()) . "'s Organization",
+            ]);
+            $user->organization_id = $organization->id;
+            $user->role_id = $this->seedDefaultRoles($organization->id);
+            $user->save();
+        }
+
+        if (!$user->is_active) {
+            return redirect('/auth?error=account_deactivated');
+        }
+
+        Auth::login($user);
+        $request->session()->regenerate();
+
+        return redirect('/');
     }
 }

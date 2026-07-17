@@ -83,6 +83,8 @@ Route::post('/logout', [AuthController::class, 'logout']);
 Route::get('/user', [AuthController::class, 'user']);
 Route::get('/check-session', [AuthController::class, 'checkSession']);
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
+Route::post('/auth/google', [AuthController::class, 'redirectToGoogle']);
+Route::get('/auth/google/callback', [AuthController::class, 'handleGoogleCallback']);
 });
 
 

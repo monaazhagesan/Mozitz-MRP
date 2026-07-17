@@ -124,31 +124,19 @@ const signUp = async (
 
 const signInWithGoogle = async () => {
   try {
-    const res = await fetch('/api/auth/google', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        redirect_uri: window.location.origin,
-      }),
+    await axios.get('/sanctum/csrf-cookie');
+    const res = await axios.post('/api/auth/google', {
+      redirect_uri: window.location.origin,
     });
 
-    const data = await res.json();
-
-    if (!res.ok) {
-      return { error: data?.message || 'Google sign-in failed' };
-    }
-
-    // If backend returns OAuth URL
-    if (data.url) {
-      window.location.href = data.url;
+    if (res.data?.url) {
+      window.location.href = res.data.url;
       return { error: null };
     }
 
     return { error: 'No redirect URL received' };
-  } catch (err) {
-    return { error: err };
+  } catch (error: any) {
+    return { error: error.response?.data?.message || error.message || 'Google sign-in failed' };
   }
 };
 

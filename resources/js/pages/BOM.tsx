@@ -143,6 +143,12 @@ export default function BOM() {
   const [operationsMaster, setOperationsMaster] = useState<OperationMasterRow[]>([]);
   const [activating, setActivating] = useState(false);
 
+  // Operations shown/edited for the currently-selected header in the tree view
+  const [viewOperations, setViewOperations] = useState<NewOperationRow[]>([]);
+  const [editOpsDialogOpen, setEditOpsDialogOpen] = useState(false);
+  const [editOpsRows, setEditOpsRows] = useState<NewOperationRow[]>([]);
+  const [savingOps, setSavingOps] = useState(false);
+
   // ─────────────────── load ───────────────────
   const loadAll = async () => {
     try {
@@ -287,6 +293,80 @@ export default function BOM() {
 
   const selectedHeader = headers.find(h => h.id === selectedHeaderId) || null;
   const tree = selectedHeader ? buildTree(selectedHeader) : null;
+
+  const mapApiOpsToRows = (ops: any[]): NewOperationRow[] =>
+    ops.map((o: any) => ({
+      tempId: crypto.randomUUID(),
+      operation_seq: o.operation_seq,
+      operation_code: o.operation_code || "",
+      department: o.department || "",
+      work_center: o.work_center || "",
+      setup_time: Number(o.setup_time) || 0,
+      run_time: Number(o.run_time) || 0,
+      labor_cost: Number(o.labor_cost) || 0,
+      qc_required: !!o.qc_required,
+    }));
+
+  // Operations aren't embedded on the header the way components are —
+  // load them separately whenever the selected BOM changes.
+  useEffect(() => {
+    if (!selectedHeaderId) {
+      setViewOperations([]);
+      return;
+    }
+    let cancelled = false;
+    axios.get("/api/bom-operations", { params: { bom_id: selectedHeaderId } })
+      .then(res => {
+        if (cancelled) return;
+        const ops = Array.isArray(res.data) ? res.data : res.data?.data ?? [];
+        setViewOperations(mapApiOpsToRows(ops));
+      })
+      .catch(() => { if (!cancelled) setViewOperations([]); });
+    return () => { cancelled = true; };
+  }, [selectedHeaderId]);
+
+  const openEditOperations = () => {
+    setEditOpsRows(viewOperations.map(r => ({ ...r })));
+    setEditOpsDialogOpen(true);
+  };
+
+  const saveOperationsEdit = async () => {
+    if (!selectedHeader) return;
+    setSavingOps(true);
+    try {
+      await axios.post("/api/bom-operations/delete-by-bom", { bom_id: selectedHeader.id });
+
+      const validRows = editOpsRows.filter(r => r.operation_code.trim());
+      if (validRows.length > 0) {
+        await axios.post("/api/bom-operations", validRows.map(r => ({
+          bom_id: selectedHeader.id,
+          operation_seq: r.operation_seq,
+          operation_code: r.operation_code,
+          department: r.department,
+          work_center: r.work_center,
+          setup_time: r.setup_time,
+          run_time: r.run_time,
+          labor_cost: r.labor_cost,
+          qc_required: r.qc_required,
+        })));
+      }
+
+      const res = await axios.get("/api/bom-operations", { params: { bom_id: selectedHeader.id } });
+      const ops = Array.isArray(res.data) ? res.data : res.data?.data ?? [];
+      setViewOperations(mapApiOpsToRows(ops));
+
+      toast({ title: "Operations updated" });
+      setEditOpsDialogOpen(false);
+    } catch (error: any) {
+      toast({
+        title: "Failed to update operations",
+        description: error.response?.data?.message || error.message,
+        variant: "destructive",
+      });
+    } finally {
+      setSavingOps(false);
+    }
+  };
 
   // stats
   const stats = useMemo(() => {
@@ -548,17 +628,7 @@ export default function BOM() {
         scrap_percent: Number(c.scrap_percent) || 0,
         stock: stock[c.component] ?? 0,
       })));
-      setOperationRows(ops.map((o: any) => ({
-        tempId: crypto.randomUUID(),
-        operation_seq: o.operation_seq,
-        operation_code: o.operation_code || "",
-        department: o.department || "",
-        work_center: o.work_center || "",
-        setup_time: Number(o.setup_time) || 0,
-        run_time: Number(o.run_time) || 0,
-        labor_cost: Number(o.labor_cost) || 0,
-        qc_required: !!o.qc_required,
-      })));
+      setOperationRows(mapApiOpsToRows(ops));
       setRevisingFromId(header.id);
       setBomModalOpen(true);
     } catch (error: any) {
@@ -793,6 +863,9 @@ export default function BOM() {
                               <Button size="sm" onClick={() => openAddComp(selectedHeader.id)}>
                                 <Plus className="h-3.5 w-3.5 mr-1" /> Component
                               </Button>
+                              <Button size="sm" variant="outline" onClick={openEditOperations}>
+                                <Layers className="h-3.5 w-3.5 mr-1" /> Edit Operations
+                              </Button>
                               <Button size="sm" variant="outline" className="text-emerald-700 border-emerald-300"
                                 disabled={activating} onClick={() => activateBom(selectedHeader.id)}>
                                 <ShieldCheck className="h-3.5 w-3.5 mr-1" /> {activating ? "Activating…" : "Activate"}
@@ -823,6 +896,28 @@ export default function BOM() {
                     ) : (
                       <div className="space-y-0.5">
                         {tree.children.map(c => renderRow(c, 0))}
+                      </div>
+                    )}
+
+                    {tree && (
+                      <div className="mt-6 pt-4 border-t">
+                        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                          Operations
+                        </div>
+                        {viewOperations.length === 0 ? (
+                          <div className="text-center py-8 text-muted-foreground text-sm">
+                            {selectedHeader?.status === "Draft"
+                              ? <>No operations yet. Click <strong>Edit Operations</strong> to add some.</>
+                              : "No operations on this BOM."}
+                          </div>
+                        ) : (
+                          <BomOperationsEditor
+                            rows={viewOperations}
+                            onRowsChange={() => {}}
+                            operationsMaster={operationsMaster}
+                            readOnly
+                          />
+                        )}
                       </div>
                     )}
                   </CardContent>
@@ -1206,6 +1301,24 @@ export default function BOM() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setCompModalOpen(false)}>Cancel</Button>
             <Button onClick={saveComp}>Add Component</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Operations (Draft BOMs only) */}
+      <Dialog open={editOpsDialogOpen} onOpenChange={setEditOpsDialogOpen}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit Operations — {selectedHeader?.item_code}</DialogTitle>
+          </DialogHeader>
+          <BomOperationsEditor
+            rows={editOpsRows}
+            onRowsChange={setEditOpsRows}
+            operationsMaster={operationsMaster}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditOpsDialogOpen(false)} disabled={savingOps}>Cancel</Button>
+            <Button onClick={saveOperationsEdit} disabled={savingOps}>{savingOps ? "Saving…" : "Save"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
