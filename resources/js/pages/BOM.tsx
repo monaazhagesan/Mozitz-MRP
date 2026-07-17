@@ -15,12 +15,13 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Search, Plus, ChevronRight, ChevronDown, Trash2, Package,
   Boxes, Layers, Component as CompIcon, AlertTriangle, CheckCircle2, X,
-  ShieldCheck, Lock,
+  ShieldCheck, Lock, History, ArrowRight,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import axios from "axios";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
 import { BomOperationsEditor } from "@/components/bom/BomOperationsEditor";
+import RevisionCompareDialog from "@/components/bom/RevisionCompareDialog";
 import type { NewMaterialRow, NewOperationRow, OperationMasterRow } from "@/components/bom/types";
 
 // ─────────────────── types ───────────────────
@@ -35,6 +36,9 @@ type BomHeader = {
   status: string;
   effective_date?: string;
   remarks?: string;
+  parent_bom_id?: string | null;
+  revision_number?: number | null;
+  created_at?: string;
 };
 type BomComponentRow = {
   id: string;
@@ -123,6 +127,7 @@ export default function BOM() {
   // ── New BOM dialog: Header / Materials / Operations tabs ──
   const [newBomTab, setNewBomTab] = useState<"header" | "materials" | "operations">("header");
   const [revisingFromId, setRevisingFromId] = useState<string | null>(null);
+  const [revisionBaseline, setRevisionBaseline] = useState<{ materials: string; operations: string } | null>(null);
   // "existing" = pick an already-created Product from Inventory (the only
   // option this dialog originally supported). "new" = create the Product
   // item itself as part of building its BOM, so a brand-new product doesn't
@@ -142,6 +147,8 @@ export default function BOM() {
   const [operationRows, setOperationRows] = useState<NewOperationRow[]>([]);
   const [operationsMaster, setOperationsMaster] = useState<OperationMasterRow[]>([]);
   const [activating, setActivating] = useState(false);
+  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [compareDialogOpen, setCompareDialogOpen] = useState(false);
 
   // Operations shown/edited for the currently-selected header in the tree view
   const [viewOperations, setViewOperations] = useState<NewOperationRow[]>([]);
@@ -290,6 +297,30 @@ export default function BOM() {
       h.item_code.toLowerCase().includes(q) || h.item_name.toLowerCase().includes(q)
     );
   }, [headers, search]);
+
+  // One entry per product, not per revision — every revision of the same
+  // item_code is grouped together so switching revisions doesn't look like
+  // switching to an unrelated BOM.
+  const productGroups = useMemo(() => {
+    const groups = new Map<string, BomHeader[]>();
+    filteredHeaders.forEach(h => {
+      const arr = groups.get(h.item_code) ?? [];
+      arr.push(h);
+      groups.set(h.item_code, arr);
+    });
+    groups.forEach(arr => arr.sort((a, b) => (b.revision_number ?? 0) - (a.revision_number ?? 0)));
+    return Array.from(groups.values());
+  }, [filteredHeaders]);
+
+  const revisionsForItemCode = (itemCode: string) =>
+    headers
+      .filter(h => h.item_code === itemCode)
+      .sort((a, b) => (b.revision_number ?? 0) - (a.revision_number ?? 0));
+
+  const selectProduct = (group: BomHeader[]) => {
+    const preferred = group.find(h => h.status === "Active") ?? group[0];
+    setSelectedHeaderId(preferred.id);
+  };
 
   const selectedHeader = headers.find(h => h.id === selectedHeaderId) || null;
   const tree = selectedHeader ? buildTree(selectedHeader) : null;
@@ -487,8 +518,33 @@ export default function BOM() {
     setOperationRows([]);
     setNewBomTab("header");
     setRevisingFromId(null);
+    setRevisionBaseline(null);
     setProductMode("existing");
   };
+
+  // Order-independent, field-only snapshot so reordering rows doesn't count
+  // as a "change" but any real edit (or add/remove) does.
+  const snapshotMaterials = (rows: NewMaterialRow[]) =>
+    JSON.stringify(
+      [...rows]
+        .map(r => ({ component: r.component, quantity: r.quantity, uom: r.uom, scrap_percent: r.scrap_percent }))
+        .sort((a, b) => a.component.localeCompare(b.component))
+    );
+
+  const snapshotOperations = (rows: NewOperationRow[]) =>
+    JSON.stringify(
+      [...rows]
+        .map(r => ({
+          operation_code: r.operation_code,
+          department: r.department,
+          work_center: r.work_center,
+          setup_time: r.setup_time,
+          run_time: r.run_time,
+          labor_cost: r.labor_cost,
+          qc_required: r.qc_required,
+        }))
+        .sort((a, b) => a.operation_code.localeCompare(b.operation_code))
+    );
 
   const openNewBomDialog = () => {
     resetNewBomDialog();
@@ -516,6 +572,19 @@ export default function BOM() {
       setNewBomTab("operations");
       return;
     }
+    if (
+      revisingFromId &&
+      revisionBaseline &&
+      snapshotMaterials(materialRows) === revisionBaseline.materials &&
+      snapshotOperations(operationRows) === revisionBaseline.operations
+    ) {
+      toast({
+        title: "No changes made",
+        description: "A new revision must include at least one change to materials or operations.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     try {
       // In "new product" mode the Product doesn't exist in Inventory yet —
@@ -541,6 +610,8 @@ export default function BOM() {
         revision: bomForm.revision,
         effective_date: bomForm.effective_date || null,
         remarks: bomForm.remarks || null,
+        parent_bom_id: revisingFromId || null,
+        revision_number: nextRevisionNumber(bomForm.code),
       });
       const bomId = headerRes.data.id;
 
@@ -598,10 +669,19 @@ export default function BOM() {
     }
   };
 
-  const nextRevisionLabel = (revision: string) => {
-    if (/^[A-Y]$/.test(revision)) return String.fromCharCode(revision.charCodeAt(0) + 1);
-    return `${revision}-2`;
+  // Computed from every existing revision of this product, not just the one
+  // being revised — revising from an older revision (e.g. Rev A when a Rev B
+  // already exists) must not produce a second "Rev B".
+  const nextRevisionLabel = (itemCode: string) => {
+    const used = new Set(headers.filter(h => h.item_code === itemCode).map(h => h.revision));
+    let code = "A".charCodeAt(0);
+    while (used.has(String.fromCharCode(code)) && code < "Z".charCodeAt(0)) code++;
+    const letter = String.fromCharCode(code);
+    return used.has(letter) ? `REV-${headers.filter(h => h.item_code === itemCode).length + 1}` : letter;
   };
+
+  const nextRevisionNumber = (itemCode: string) =>
+    headers.filter(h => h.item_code === itemCode).length + 1;
 
   const createRevision = async (header: BomHeader) => {
     try {
@@ -615,11 +695,11 @@ export default function BOM() {
         name: header.item_name,
         type: header.item_type,
         uom: header.uom,
-        revision: nextRevisionLabel(header.revision),
+        revision: nextRevisionLabel(header.item_code),
         effective_date: "",
         remarks: header.remarks || "",
       });
-      setMaterialRows(comps.map(c => ({
+      const initialMaterials: NewMaterialRow[] = comps.map(c => ({
         tempId: crypto.randomUUID(),
         component: c.component,
         description: c.description,
@@ -627,8 +707,14 @@ export default function BOM() {
         quantity: Number(c.quantity) || 0,
         scrap_percent: Number(c.scrap_percent) || 0,
         stock: stock[c.component] ?? 0,
-      })));
-      setOperationRows(mapApiOpsToRows(ops));
+      }));
+      const initialOperations = mapApiOpsToRows(ops);
+      setMaterialRows(initialMaterials);
+      setOperationRows(initialOperations);
+      setRevisionBaseline({
+        materials: snapshotMaterials(initialMaterials),
+        operations: snapshotOperations(initialOperations),
+      });
       setRevisingFromId(header.id);
       setBomModalOpen(true);
     } catch (error: any) {
@@ -810,31 +896,42 @@ export default function BOM() {
                   <CardContent className="p-0 max-h-[calc(100vh-360px)] overflow-y-auto">
                     {loading ? (
                       <div className="p-6 text-center text-sm text-muted-foreground">Loading…</div>
-                    ) : filteredHeaders.length === 0 ? (
+                    ) : productGroups.length === 0 ? (
                       <div className="p-6 text-center text-sm text-muted-foreground">No BOMs found</div>
-                    ) : filteredHeaders.map(h => (
-                      <button
-                        key={h.id}
-                        onClick={() => {
-                          setSelectedHeaderId(h.id);
-                          setSelectedProductCode(h.item_code); // ✅ ADD THIS
-                        }}
-                        className={`w-full text-left px-3 py-2.5 border-b flex items-center gap-2.5 hover:bg-muted/50 ${selectedHeaderId === h.id ? "bg-primary/10 border-l-2 border-l-primary" : ""}`}
-                      >
-                        <span className="h-7 w-7 inline-flex items-center justify-center rounded border bg-card">
-                          {typeIcon(h.item_type)}
-                        </span>
-                        <div className="flex-1 min-w-0">
-                          <div className="font-mono text-xs font-semibold truncate">{h.item_code}</div>
-                          <div className="text-[11px] text-muted-foreground truncate">{h.item_name}</div>
-                          <div className="flex gap-1 mt-0.5">
-                            <Badge variant="outline" className={`text-[9px] ${typeBadge(h.item_type)}`}>{h.item_type}</Badge>
-                            <Badge variant="outline" className="text-[9px]">Rev {h.revision}</Badge>
-                            <Badge variant="outline" className={`text-[9px] ${statusBadge(h.status)}`}>{h.status}</Badge>
+                    ) : productGroups.map(group => {
+                      const active = group.find(h => h.status === "Active");
+                      const isSelected = group.some(h => h.id === selectedHeaderId);
+                      const rep = active ?? group[0];
+                      return (
+                        <button
+                          key={rep.item_code}
+                          onClick={() => {
+                            selectProduct(group);
+                            setSelectedProductCode(rep.item_code);
+                          }}
+                          className={`w-full text-left px-3 py-2.5 border-b flex items-center gap-2.5 hover:bg-muted/50 ${isSelected ? "bg-primary/10 border-l-2 border-l-primary" : ""}`}
+                        >
+                          <span className="h-7 w-7 inline-flex items-center justify-center rounded border bg-card">
+                            {typeIcon(rep.item_type)}
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <div className="font-mono text-xs font-semibold truncate">{rep.item_code}</div>
+                            <div className="text-[11px] text-muted-foreground truncate">{rep.item_name}</div>
+                            <div className="flex gap-1 mt-0.5 items-center">
+                              <Badge variant="outline" className={`text-[9px] ${typeBadge(rep.item_type)}`}>{rep.item_type}</Badge>
+                              {active ? (
+                                <Badge variant="outline" className={`text-[9px] ${statusBadge("Active")}`}>Rev {active.revision} · Active</Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[9px] bg-muted text-muted-foreground">No active revision</Badge>
+                              )}
+                              {group.length > 1 && (
+                                <span className="text-[9px] text-muted-foreground">{group.length} revisions</span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      );
+                    })}
                   </CardContent>
                 </Card>
 
@@ -856,6 +953,26 @@ export default function BOM() {
                       {selectedHeader && (
                         <div className="flex gap-2 items-center">
                           <Badge variant="outline" className={`text-[10px] ${statusBadge(selectedHeader.status)}`}>{selectedHeader.status}</Badge>
+                          {revisionsForItemCode(selectedHeader.item_code).length > 1 && (
+                            <Select value={selectedHeader.id} onValueChange={setSelectedHeaderId}>
+                              <SelectTrigger className="h-8 w-40 text-xs"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                {revisionsForItemCode(selectedHeader.item_code).map(rev => (
+                                  <SelectItem key={rev.id} value={rev.id}>
+                                    Rev {rev.revision} — {rev.status}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          <Button size="sm" variant="ghost" onClick={() => setHistoryDialogOpen(true)}>
+                            <History className="h-3.5 w-3.5 mr-1" /> History
+                          </Button>
+                          {revisionsForItemCode(selectedHeader.item_code).length > 1 && (
+                            <Button size="sm" variant="ghost" onClick={() => setCompareDialogOpen(true)}>
+                              <ArrowRight className="h-3.5 w-3.5 mr-1" /> Compare
+                            </Button>
+                          )}
                           <Button size="sm" variant="outline" onClick={expandAll}>Expand All</Button>
                           <Button size="sm" variant="outline" onClick={collapseAll}>Collapse</Button>
                           {selectedHeader.status === "Draft" && (
@@ -868,7 +985,7 @@ export default function BOM() {
                               </Button>
                               <Button size="sm" variant="outline" className="text-emerald-700 border-emerald-300"
                                 disabled={activating} onClick={() => activateBom(selectedHeader.id)}>
-                                <ShieldCheck className="h-3.5 w-3.5 mr-1" /> {activating ? "Activating…" : "Activate"}
+                                <ShieldCheck className="h-3.5 w-3.5 mr-1" /> {activating ? "Releasing…" : "Release"}
                               </Button>
                             </>
                           )}
@@ -1322,6 +1439,50 @@ export default function BOM() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Revision History */}
+      <Dialog open={historyDialogOpen} onOpenChange={setHistoryDialogOpen}>
+        <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Revision History — {selectedHeader?.item_code}</DialogTitle>
+          </DialogHeader>
+          {selectedHeader && (() => {
+            const revisions = [...revisionsForItemCode(selectedHeader.item_code)].reverse(); // oldest first
+            const byId = new Map(revisions.map(r => [r.id, r]));
+            return (
+              <div className="space-y-3">
+                {revisions.map(rev => {
+                  const parent = rev.parent_bom_id ? byId.get(rev.parent_bom_id) : null;
+                  return (
+                    <div key={rev.id} className={`border rounded-md p-3 ${rev.id === selectedHeader.id ? "border-primary bg-primary/5" : ""}`}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold">Rev {rev.revision}</span>
+                        <Badge variant="outline" className={`text-[9px] ${statusBadge(rev.status)}`}>{rev.status}</Badge>
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-1">
+                        {rev.bom_number && <>{rev.bom_number} · </>}
+                        {rev.created_at ? new Date(rev.created_at).toLocaleString() : "—"}
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-0.5">
+                        {parent ? <>Created from Rev {parent.revision}</> : "Original revision"}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {selectedHeader && (
+        <RevisionCompareDialog
+          open={compareDialogOpen}
+          onOpenChange={setCompareDialogOpen}
+          revisions={revisionsForItemCode(selectedHeader.item_code)}
+          itemCode={selectedHeader.item_code}
+        />
+      )}
     </Layout>
   );
 }

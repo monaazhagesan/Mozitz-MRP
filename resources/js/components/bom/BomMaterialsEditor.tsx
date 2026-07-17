@@ -49,6 +49,9 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
 
   const removeMaterialRow = (tempId: string) => onRowsChange(rows.filter(r => r.tempId !== tempId));
 
+  const updateMaterialRow = (tempId: string, patch: Partial<NewMaterialRow>) =>
+    onRowsChange(rows.map(r => r.tempId === tempId ? { ...r, ...patch } : r));
+
   const moveMaterialRow = (index: number, dir: -1 | 1) => {
     const swap = index + dir;
     if (swap < 0 || swap >= rows.length) return;
@@ -75,8 +78,19 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
                   <div className="font-mono text-xs font-semibold">{r.component}</div>
                   <div className="text-[11px] text-muted-foreground truncate">{r.description}</div>
                 </div>
-                <div className="text-xs text-right w-20">Qty {r.quantity}</div>
-                <div className="text-xs text-right w-20 text-muted-foreground">Scrap {r.scrap_percent}%</div>
+                {readOnly ? (
+                  <>
+                    <div className="text-xs text-right w-20">Qty {r.quantity}</div>
+                    <div className="text-xs text-right w-20 text-muted-foreground">Scrap {r.scrap_percent}%</div>
+                  </>
+                ) : (
+                  <>
+                    <Input type="number" min={0.001} step={0.001} className="h-7 w-20 text-xs text-right" value={r.quantity}
+                      onChange={(e) => updateMaterialRow(r.tempId, { quantity: Number(e.target.value) })} />
+                    <Input type="number" min={0} max={100} step={0.1} className="h-7 w-20 text-xs text-right" value={r.scrap_percent}
+                      onChange={(e) => updateMaterialRow(r.tempId, { scrap_percent: Number(e.target.value) })} />
+                  </>
+                )}
                 <div className="text-xs text-right w-24 font-medium">= {totalQty.toFixed(3)}</div>
                 <div className={`text-xs text-right w-16 ${stockColor(r.stock, r.quantity)}`}>[{r.stock}]</div>
                 {!readOnly && (

@@ -44,6 +44,9 @@ export function BomOperationsEditor({ rows, onRowsChange, operationsMaster, read
 
   const removeOperationRow = (tempId: string) => onRowsChange(rows.filter(r => r.tempId !== tempId));
 
+  const updateOperationRow = (tempId: string, patch: Partial<NewOperationRow>) =>
+    onRowsChange(rows.map(r => r.tempId === tempId ? { ...r, ...patch } : r));
+
   const moveOperationRow = (index: number, dir: -1 | 1) => {
     const swap = index + dir;
     if (swap < 0 || swap >= rows.length) return;
@@ -65,17 +68,47 @@ export function BomOperationsEditor({ rows, onRowsChange, operationsMaster, read
                 </div>
               )}
               <div className="text-xs font-mono w-8">{r.operation_seq}</div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold">{r.operation_code}</div>
-                <div className="text-[11px] text-muted-foreground truncate">{r.work_center || "—"}</div>
-              </div>
-              <div className="text-xs text-right w-24">Setup {r.setup_time}</div>
-              <div className="text-xs text-right w-24">Cycle {r.run_time}</div>
-              {r.qc_required && <Badge variant="outline" className="text-[9px]">QC</Badge>}
-              {!readOnly && (
-                <Button size="icon" variant="ghost" className="h-6 w-6 text-red-600" onClick={() => removeOperationRow(r.tempId)}>
-                  <X className="h-3 w-3" />
-                </Button>
+              {readOnly ? (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold">{r.operation_code}</div>
+                    <div className="text-[11px] text-muted-foreground truncate">{r.work_center || "—"}</div>
+                  </div>
+                  <div className="text-xs text-right w-24">Setup {r.setup_time}</div>
+                  <div className="text-xs text-right w-24">Cycle {r.run_time}</div>
+                  {r.qc_required && <Badge variant="outline" className="text-[9px]">QC</Badge>}
+                </>
+              ) : (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <Select
+                      value={r.operation_code}
+                      onValueChange={(v) => {
+                        const op = operationsMaster.find(o => o.operation_name === v);
+                        updateOperationRow(r.tempId, { operation_code: v, department: op?.department || "", work_center: op?.department || "" });
+                      }}
+                    >
+                      <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Operation…" /></SelectTrigger>
+                      <SelectContent>
+                        {operationsMaster.map((o, oi) => (
+                          <SelectItem key={`${o.operation_name}-${oi}`} value={o.operation_name}>{o.operation_name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <div className="text-[11px] text-muted-foreground truncate mt-0.5">{r.work_center || "—"}</div>
+                  </div>
+                  <Input type="number" min={0} step={0.1} className="h-7 w-20 text-xs text-right" value={r.setup_time}
+                    onChange={(e) => updateOperationRow(r.tempId, { setup_time: Number(e.target.value) })} />
+                  <Input type="number" min={0} step={0.1} className="h-7 w-20 text-xs text-right" value={r.run_time}
+                    onChange={(e) => updateOperationRow(r.tempId, { run_time: Number(e.target.value) })} />
+                  <Input type="number" min={0} step={0.1} className="h-7 w-20 text-xs text-right" value={r.labor_cost}
+                    onChange={(e) => updateOperationRow(r.tempId, { labor_cost: Number(e.target.value) })} />
+                  <Checkbox checked={r.qc_required}
+                    onCheckedChange={(v) => updateOperationRow(r.tempId, { qc_required: !!v })} />
+                  <Button size="icon" variant="ghost" className="h-6 w-6 text-red-600" onClick={() => removeOperationRow(r.tempId)}>
+                    <X className="h-3 w-3" />
+                  </Button>
+                </>
               )}
             </div>
           ))}

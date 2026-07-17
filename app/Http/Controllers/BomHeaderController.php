@@ -75,6 +75,18 @@ class BomHeaderController extends Controller
             'document' => 'nullable|string',
         ]);
 
+        if (!empty($data['revision'])) {
+            $duplicate = BomHeader::where('organization_id', auth()->user()->organization_id)
+                ->where('item_code', $data['item_code'])
+                ->where('revision', $data['revision'])
+                ->exists();
+            if ($duplicate) {
+                return response()->json([
+                    'message' => "Revision {$data['revision']} already exists for {$data['item_code']}.",
+                ], 422);
+            }
+        }
+
         $data['id'] = Str::uuid()->toString();
         $data['user_id'] = auth()->id();
         $data['item_type'] = $data['item_type'] ?? '';

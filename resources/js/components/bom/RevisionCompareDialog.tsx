@@ -38,6 +38,26 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
 
   // Fetch BOM data when revisions are selected
  useEffect(() => {
+  // Laravel serializes decimal columns as strings (e.g. "20000.00") — coerce
+  // every numeric field once here so both the diff logic and .toFixed()
+  // calls downstream always see real numbers, not strings.
+  const normalizeBom = (data: any) => ({
+    ...data,
+    components: (data.components ?? []).map((c: any) => ({
+      ...c,
+      quantity: Number(c.quantity) || 0,
+      unit_cost: Number(c.unit_cost) || 0,
+    })),
+    operations: (data.operations ?? []).map((o: any) => ({
+      ...o,
+      labor_cost: Number(o.labor_cost) || 0,
+      machine_cost: Number(o.machine_cost) || 0,
+      overhead_cost: Number(o.overhead_cost) || 0,
+      setup_time: Number(o.setup_time) || 0,
+      run_time: Number(o.run_time) || 0,
+    })),
+  });
+
   const fetchBOMData = async (id: string, setter: (data: any) => void) => {
     if (!id) return;
 
@@ -45,7 +65,7 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
       const response = await axios.get(`/api/bom-headers/${id}?include=components,operations`);
       const data = response.data;
       if (data) {
-        setter(data);
+        setter(normalizeBom(data));
       }
     } catch (error: any) {
       console.error("Failed to fetch BOM data:", error?.response?.data?.message || error.message);
@@ -63,10 +83,10 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
 
   // Compare components and find differences
   const compareComponents = () => {
-    if (!leftBOM?.bom_components || !rightBOM?.bom_components) return { added: [], removed: [], changed: [], unchanged: [] };
+    if (!leftBOM?.components || !rightBOM?.components) return { added: [], removed: [], changed: [], unchanged: [] };
 
-    const leftComps = leftBOM.bom_components || [];
-    const rightComps = rightBOM.bom_components || [];
+    const leftComps = leftBOM.components || [];
+    const rightComps = rightBOM.components || [];
 
     const leftMap = new Map(leftComps.map((c: any) => [c.component, c]));
     const rightMap = new Map(rightComps.map((c: any) => [c.component, c]));
@@ -104,10 +124,10 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
 
   // Compare operations and find differences
   const compareOperations = () => {
-    if (!leftBOM?.bom_operations || !rightBOM?.bom_operations) return { added: [], removed: [], changed: [], unchanged: [] };
+    if (!leftBOM?.operations || !rightBOM?.operations) return { added: [], removed: [], changed: [], unchanged: [] };
 
-    const leftOps = leftBOM.bom_operations || [];
-    const rightOps = rightBOM.bom_operations || [];
+    const leftOps = leftBOM.operations || [];
+    const rightOps = rightBOM.operations || [];
 
     const leftMap = new Map(leftOps.map((o: any) => [o.operation_code, o]));
     const rightMap = new Map(rightOps.map((o: any) => [o.operation_code, o]));
