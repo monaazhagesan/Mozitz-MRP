@@ -100,15 +100,16 @@ const Planning = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
-  // Pre-fill data for a rework job, handed off from the Orders dashboard's
-  // "Create Rework Job" action (navigate state, not URL params, since it
-  // includes a free-text notes string).
+  // Pre-fill data for a job, handed off from the Orders dashboard's
+  // "Create Rework Job" or "Make" actions (navigate state, not URL params,
+  // since it includes a free-text notes string).
   const [jobPrefill, setJobPrefill] = useState<{
     itemCode: string;
     itemName: string;
     quantity: number;
     salesOrderNum: string;
     notes?: string;
+    source?: "rework" | "make";
   } | null>(null);
 
   useEffect(() => {

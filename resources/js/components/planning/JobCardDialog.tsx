@@ -44,14 +44,17 @@ interface JobCardDialogProps {
   orders: any[];
   nextJobNumber?: string;
   // Pre-fills a new job (item, quantity, sales order, notes) — used by the
-  // "Create Rework Job" action on the Orders dashboard so a rejected
-  // quantity can be requeued without re-typing everything.
+  // "Create Rework Job" action (source: "rework", the default when
+  // unspecified) and by the Order Status dashboard's "Make" action
+  // (source: "make") so either flow can requeue/create a job without
+  // re-typing everything.
   initialData?: {
     itemCode: string;
     itemName: string;
     quantity: number;
     salesOrderNum: string;
     notes?: string;
+    source?: "rework" | "make";
   } | null;
   onCreateJob: (jobData: any, operations: any[], bomItems: any[], jobSplits: any[], moveQuantities: any) => void;
   generateJobNumber: () => string;
@@ -384,7 +387,7 @@ const [opsLoaded, setOpsLoaded] = useState(false);
         priority: "Medium",
         notes: initialData?.notes || "",
         routingAvailable: false,
-        jobType: initialData ? "Rework" : "Standard",
+        jobType: initialData && initialData.source !== "make" ? "Rework" : "Standard",
         jobClass: "STANDARD",
         status: "Released",
         firm: false,
@@ -940,7 +943,9 @@ const checkAndLoadBom = async (code: string) => {
 
               {initialData ? (
                 <div className="grid grid-cols-3 items-start gap-3">
-                  <Label className="text-sm font-medium text-right pt-2">Rejected Details</Label>
+                  <Label className="text-sm font-medium text-right pt-2">
+                    {initialData.source === "make" ? "Order Details" : "Rejected Details"}
+                  </Label>
                   <div className="col-span-2 rounded-md border bg-muted/50 px-3 py-2 space-y-1">
                     <div className="flex items-center gap-1.5">
                       <CircleAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
@@ -948,7 +953,9 @@ const checkAndLoadBom = async (code: string) => {
                       <span className="text-xs text-muted-foreground truncate">{initialData.itemName}</span>
                     </div>
                     <p className="text-[11px] text-muted-foreground pl-5">
-                      Rejected Qty {initialData.quantity} · from Sales Order {initialData.salesOrderNum}
+                      {initialData.source === "make"
+                        ? `Required Qty ${initialData.quantity} · from Sales Order ${initialData.salesOrderNum}`
+                        : `Rejected Qty ${initialData.quantity} · from Sales Order ${initialData.salesOrderNum}`}
                     </p>
                     {initialData.notes && (
                       <p className="text-[11px] text-muted-foreground pl-5">{initialData.notes}</p>
@@ -1052,7 +1059,7 @@ const checkAndLoadBom = async (code: string) => {
                 <Select
                   value={jobData.jobType}
                   onValueChange={(v) => setJobData({ ...jobData, jobType: v })}
-                  disabled={!!initialData}
+                  disabled={!!initialData && initialData.source !== "make"}
                 >
                   <SelectTrigger className="col-span-2">
                     <SelectValue />

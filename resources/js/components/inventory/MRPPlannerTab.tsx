@@ -833,7 +833,7 @@ const netRequirement = Math.max(
                 rows={materialRows}
                 onRowsChange={setMaterialRows}
                 inventoryItems={items
-                  .filter((i) => i.item_type === "Material" || i.item_type === "Component")
+                  .filter((i) => i.item_type === "Material" || i.item_type === "Component" || i.item_type === "Product")
                   .map((i) => ({
                     item_code: i.item_code,
                     item_name: i.item_name,
@@ -841,6 +841,7 @@ const netRequirement = Math.max(
                     quantity_on_hand: Number(i.on_hand ?? 0),
                   }))}
                 stock={Object.fromEntries(items.map((i) => [i.item_code, Number(i.on_hand ?? 0)]))}
+                excludeItemCode={editing?.item_code}
                 readOnly={bomIsActive}
               />
             </div>

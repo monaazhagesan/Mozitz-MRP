@@ -19,9 +19,13 @@ interface BomMaterialsEditorProps {
   inventoryItems: InventoryItemOption[];
   stock: Record<string, number>;
   readOnly?: boolean;
+  // Excludes the assembly currently being built/edited from its own
+  // materials picker — selecting yourself as your own component would
+  // create a BOM cycle.
+  excludeItemCode?: string;
 }
 
-export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, readOnly }: BomMaterialsEditorProps) {
+export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, readOnly, excludeItemCode }: BomMaterialsEditorProps) {
   const { toast } = useToast();
   const [materialPick, setMaterialPick] = useState({ code: "", quantity: 1, scrap_percent: 0 });
 
@@ -113,10 +117,14 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
                 <SelectTrigger><SelectValue placeholder="Search item code…" /></SelectTrigger>
                 <SelectContent>
                   {inventoryItems
-                    .filter(item => item.item_code?.startsWith("CMP") || item.item_code?.startsWith("MAT"))
+                    .filter(item =>
+                      (item.item_type === "Material" || item.item_type === "Component" || item.item_type === "Product") &&
+                      item.item_code !== excludeItemCode
+                    )
                     .map((item) => (
                       <SelectItem key={item.item_code} value={item.item_code}>
-                        {item.item_code} — {item.item_name} [{item.quantity_on_hand ?? 0}]
+                        {item.item_code} — {item.item_name}
+                        {item.item_type === "Product" ? " (Sub-Assembly)" : ""} [{item.quantity_on_hand ?? 0}]
                       </SelectItem>
                     ))}
                 </SelectContent>

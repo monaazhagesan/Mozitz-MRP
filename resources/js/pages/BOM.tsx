@@ -1315,6 +1315,7 @@ export default function BOM() {
                 onRowsChange={setMaterialRows}
                 inventoryItems={inventoryItems}
                 stock={stock}
+                excludeItemCode={bomForm.code}
               />
             </TabsContent>
 
@@ -1368,19 +1369,19 @@ export default function BOM() {
                 <SelectContent>
                   {inventoryItems
                     .filter(item =>
-                      item.item_code?.startsWith("CMP") ||
-                      item.item_code?.startsWith("MAT")
+                      (item.item_type === "Material" || item.item_type === "Component" || item.item_type === "Product") &&
+                      item.item_code !== headers.find(h => h.id === addParentBomId)?.item_code
                     )
                     .map((item) => (
                       <SelectItem key={item.item_code} value={item.item_code}>
-                        {item.item_code}
+                        {item.item_code}{item.item_type === "Product" ? " (Sub-Assembly)" : ""}
                       </SelectItem>
                     ))}
                 </SelectContent>
               </Select>
 
               <p className="text-[10px] text-muted-foreground mt-1">
-                Select a MAT component to auto-fill details
+                Select a component to auto-fill details — Products appear here too, as sub-assemblies
               </p>
             </div>
             <div>

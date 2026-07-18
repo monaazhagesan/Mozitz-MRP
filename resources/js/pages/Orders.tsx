@@ -1671,12 +1671,21 @@ useEffect(() => {
   // ORDER STATUS DASHBOARD — per-order rollup of sales-item availability,
   // raw-material (ingredient) availability, and production/job status.
   // ─────────────────────────────────────────────
+  type IngredientShortage = {
+    code: string;
+    name: string;
+    required: number;
+    available: number;
+    shortage: number;
+  };
+
   type OrderStatusRow = {
     order: any;
     productLines: any[];
     productCount: number;
     salesState: "in-stock" | "expected" | "not-available" | "na";
     ingredientsState: "picked" | "in-stock" | "not-available" | "na";
+    shortages: IngredientShortage[];
     productionState: "done" | "partially-completed" | "in-progress" | "not-started" | "blocked" | "make" | "na";
     jobs: any[];
   };
@@ -1749,6 +1758,7 @@ useEffect(() => {
                 productCount: 0,
                 salesState: "na",
                 ingredientsState: "na",
+                shortages: [],
                 productionState: "na",
                 jobs: orderJobs,
               } as OrderStatusRow;
@@ -1765,8 +1775,12 @@ useEffect(() => {
                 : "not-available";
 
             // ---- Ingredients status: BOM raw-material availability ----
+            // Required quantities are summed per component across all of the
+            // order's product lines first (rather than flagged line-by-line)
+            // so a raw material shared by two products in the same order
+            // shows one combined shortage instead of two partial ones.
             let anyBOM = false;
-            let anyShortage = false;
+            const requiredByComponent = new Map<string, number>();
 
             productLines.forEach((line: any) => {
               const code = line.item_code || line.itemCode;
@@ -1780,10 +1794,28 @@ useEffect(() => {
               anyBOM = true;
               components.forEach((c: any) => {
                 const required = Number(c.quantity || 0) * qty;
-                const available = getAvailableStock(c.component);
-                if (required > available) anyShortage = true;
+                requiredByComponent.set(
+                  c.component,
+                  (requiredByComponent.get(c.component) || 0) + required
+                );
               });
             });
+
+            const shortages: IngredientShortage[] = [];
+            requiredByComponent.forEach((required, code) => {
+              const available = getAvailableStock(code);
+              if (required > available) {
+                const record = getInventoryRecord(code);
+                shortages.push({
+                  code,
+                  name: record?.item_name || record?.itemName || code,
+                  required,
+                  available,
+                  shortage: required - available,
+                });
+              }
+            });
+            const anyShortage = shortages.length > 0;
 
             const issuedSomething = orderJobs.some((j: any) =>
               Array.isArray(j.quantities) && j.quantities.some((q: any) => Number(q.issued) > 0)
@@ -1839,6 +1871,7 @@ useEffect(() => {
               productCount: productLines.length,
               salesState,
               ingredientsState,
+              shortages,
               productionState,
               jobs: orderJobs,
             } as OrderStatusRow;
@@ -2651,7 +2684,7 @@ useEffect(() => {
       balanceAmount: quantity * rate * gstMultiplier,
 
       invoiceRequired: "1",
-      status: "Awaiting Confirmation",
+      status: "Confirmed",
     };
 
     try {
@@ -3256,7 +3289,7 @@ useEffect(() => {
                 <Button
                   onClick={() =>
                     createOrderFromComposer(
-                      isEditing ? "Updated" : "Awaiting Confirmation"
+                      isEditing ? "Updated" : "Confirmed"
                     )
                   }
                   disabled={isSubmitting}
@@ -4492,14 +4525,56 @@ useEffect(() => {
           }
         };
 
-        const ingredientsBadge = (state: OrderStatusRow["ingredientsState"]) => {
-          switch (state) {
+        const ingredientsDetail = (row: OrderStatusRow) => (
+          <div className="space-y-2 text-xs max-w-xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {row.order.order_no} — ingredient availability
+            </p>
+            {row.shortages.length === 0 ? (
+              <p className="text-muted-foreground">All raw materials are available for this order.</p>
+            ) : (
+              row.shortages.map((s) => (
+                <div key={s.code} className="flex items-start justify-between gap-3 border-b pb-2 last:border-0 last:pb-0">
+                  <div>
+                    <div className="font-medium text-foreground">{s.code}</div>
+                    <div className="text-muted-foreground">{s.name}</div>
+                  </div>
+                  <div className="text-right shrink-0 space-y-0.5">
+                    <div>Required: <span className="font-medium text-foreground">{s.required}</span></div>
+                    <div>Available: <span className="font-medium text-foreground">{s.available}</span></div>
+                    <div className="text-destructive">Short: <span className="font-medium">{s.shortage}</span></div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        );
+
+        const ingredientsBadge = (row: OrderStatusRow) => {
+          const clickableBadge = (content: JSX.Element) => (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button type="button" className="cursor-pointer">
+                  {content}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-auto">
+                {ingredientsDetail(row)}
+              </PopoverContent>
+            </Popover>
+          );
+
+          switch (row.ingredientsState) {
             case "picked":
-              return <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Picked</Badge>;
+              return clickableBadge(
+                <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Picked</Badge>
+              );
             case "in-stock":
-              return <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">In stock</Badge>;
+              return clickableBadge(
+                <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">In stock</Badge>
+              );
             case "not-available":
-              return <Badge variant="destructive">Not available</Badge>;
+              return clickableBadge(<Badge variant="destructive">Not available</Badge>);
             default:
               return <span className="text-xs text-muted-foreground">Not applicable</span>;
           }
@@ -4592,6 +4667,7 @@ useEffect(() => {
                                       quantity: summary.rejected,
                                       salesOrderNum: row.order.order_no,
                                       notes: `Rework for ${summary.rejected} rejected unit(s) from ${job.job_number}`,
+                                      source: "rework",
                                     },
                                   },
                                 })
@@ -4643,16 +4719,41 @@ useEffect(() => {
               return clickableBadge(<Badge variant="destructive">Blocked</Badge>);
             case "not-started":
               return clickableBadge(<Badge variant="outline">Not started</Badge>);
-            case "make":
+            case "make": {
+              // Job creation is one item at a time (same constraint the
+              // existing rework flow has), so a multi-product order is
+              // prefilled from its first product still lacking a job.
+              const target =
+                row.productLines.find(
+                  (line: any) =>
+                    !row.jobs.some((j: any) => j.assembly === (line.item_code || line.itemCode))
+                ) || row.productLines[0];
+              const code = target?.item_code || target?.itemCode;
+              const qty = Number(target?.quantity ?? target?.quantityOrdered ?? 0);
+
               return (
                 <button
                   type="button"
-                  onClick={() => navigate("/planning")}
+                  onClick={() =>
+                    navigate("/planning", {
+                      state: {
+                        reworkJob: {
+                          itemCode: code,
+                          itemName: target?.item_name || target?.itemName || code,
+                          quantity: qty,
+                          salesOrderNum: row.order.order_no,
+                          notes: `Production job for Sales Order ${row.order.order_no}`,
+                          source: "make",
+                        },
+                      },
+                    })
+                  }
                   className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                 >
                   <Plus className="h-3 w-3" /> Make…
                 </button>
               );
+            }
             default:
               return <span className="text-xs text-muted-foreground">Not applicable</span>;
           }
@@ -4732,7 +4833,7 @@ useEffect(() => {
                       </TableCell>
                       <TableCell className="text-xs whitespace-nowrap">{row.order.expected_delivery_date || "-"}</TableCell>
                       <TableCell>{salesBadge(row.salesState, row.order)}</TableCell>
-                      <TableCell>{ingredientsBadge(row.ingredientsState)}</TableCell>
+                      <TableCell>{ingredientsBadge(row)}</TableCell>
                       <TableCell>{productionBadge(row)}</TableCell>
                     </TableRow>
                   ))}
