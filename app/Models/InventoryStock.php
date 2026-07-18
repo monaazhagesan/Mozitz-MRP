@@ -58,6 +58,25 @@ class InventoryStock extends Model
         'auto_generate_serial' => 'boolean',
     ];
 
+    /**
+     * available_quantity is a stored column, not an accessor, so it has to be
+     * kept in sync by hand. Recomputing it here (rather than in every
+     * controller that touches on-hand/allocated qty) is what keeps job
+     * allocation and material issue from drifting out of sync with it.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (InventoryStock $stock) {
+            $touchedOnHandOrAllocated = $stock->isDirty('quantity_on_hand') || $stock->isDirty('allocated_quantity');
+            // Skip when the caller already set available_quantity itself
+            // (e.g. Stocktake completion also nets out committed_quantity),
+            // so this only fills the gap for call sites that forget to.
+            if ($touchedOnHandOrAllocated && !$stock->isDirty('available_quantity')) {
+                $stock->available_quantity = (float) $stock->quantity_on_hand - (float) $stock->allocated_quantity;
+            }
+        });
+    }
+
     public function location()
 {
     return $this->belongsTo(Location::class, 'location_id');

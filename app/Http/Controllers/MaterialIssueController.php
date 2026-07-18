@@ -37,6 +37,23 @@ class MaterialIssueController extends Controller
     }
 
     /**
+     * issue_no is unique across all organizations, so the next number has to
+     * come from the global max — withoutGlobalScopes() is required here
+     * because MaterialIssue's OrganizationScope would otherwise cap the max
+     * at the caller's own org, letting two different orgs' first issue both
+     * compute ISS-00001.
+     */
+    private function nextIssueNo(): string
+    {
+        $lastNumber = (int) MaterialIssue::withoutGlobalScopes()
+            ->where('issue_no', 'like', 'ISS-%')
+            ->lockForUpdate()
+            ->max(DB::raw("CAST(SUBSTRING(issue_no, 5) AS UNSIGNED)"));
+
+        return 'ISS-' . str_pad((string) ($lastNumber + 1), 5, '0', STR_PAD_LEFT);
+    }
+
+    /**
      * Job material issue: atomically validates, records, and applies stock
      * movement for one or more BOM components issued against a job.
      */
@@ -121,18 +138,39 @@ class MaterialIssueController extends Controller
             }
 
             // 1. Create Issue Header
-            $issue = MaterialIssue::create([
-                'user_id' => auth()->id(),
-                'issue_no' => $request->issue_no ?? ('ISS-' . str_pad((string) (MaterialIssue::where('user_id', auth()->id())->count() + 1), 5, '0', STR_PAD_LEFT)),
-                'issue_date' => $request->issue_date ?? now()->toDateString(),
-                'issue_type' => 'job',
-                'reference_no' => $data['job_number'],
-                'reference_name' => $job->product_name,
-                'issued_by' => $data['issued_by'] ?? null,
-                'warehouse' => $data['warehouse'] ?? null,
-                'remarks' => $data['remarks'] ?? null,
-                'status' => 'Issued',
-            ]);
+            // issue_no is globally unique (not per-user), so it's generated from
+            // the global max and retried on conflict below — counting per-user
+            // let two different users both land on e.g. ISS-00001.
+            $issue = null;
+            $attempts = 0;
+
+            do {
+                $attempts++;
+
+                try {
+                    $issue = MaterialIssue::create([
+                        'user_id' => auth()->id(),
+                        'issue_no' => $request->issue_no ?? $this->nextIssueNo(),
+                        'issue_date' => $request->issue_date ?? now()->toDateString(),
+                        'issue_type' => 'job',
+                        'reference_no' => $data['job_number'],
+                        'reference_name' => $job->product_name,
+                        'issued_by' => $data['issued_by'] ?? null,
+                        'warehouse' => $data['warehouse'] ?? null,
+                        'remarks' => $data['remarks'] ?? null,
+                        'status' => 'Issued',
+                    ]);
+                } catch (\Illuminate\Database\QueryException $e) {
+                    // Two concurrent issues can both compute the same next
+                    // number; retry with a fresh one instead of failing the
+                    // whole request. An explicit issue_no is the caller's
+                    // choice, so don't silently override it on conflict.
+                    $isDuplicateIssueNo = str_contains($e->getMessage(), 'material_issues_issue_no_unique');
+                    if ($request->issue_no || !$isDuplicateIssueNo || $attempts >= 5) {
+                        throw $e;
+                    }
+                }
+            } while (!$issue);
 
             // 2. Apply each line: decrement stock + allocation, write audit trail.
             foreach ($locked as $entry) {
