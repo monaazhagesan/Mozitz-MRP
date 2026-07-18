@@ -4,9 +4,20 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
+  DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Search } from "lucide-react";
 import { GRNSearchResultsDialog } from "./GRNSearchResultsDialog";
 import axios from "axios";
 
@@ -36,22 +47,6 @@ const initialFilters: GRNFilters = {
   supplier: "",
   poNumber: "",
 };
-
-const ErpLabel = ({ children, className }: { children: React.ReactNode; className?: string }) => (
-  <label className={cn("text-xs font-medium text-gray-700 whitespace-nowrap", className)}>
-    {children}
-  </label>
-);
-
-const ErpInput = ({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) => (
-  <input
-    className={cn(
-      "h-7 px-2 text-sm bg-white text-gray-900 border border-gray-300 focus:outline-none focus:border-blue-500",
-      className
-    )}
-    {...props}
-  />
-);
 
 export function FindGRNDialog({ open, onOpenChange, vendors, onViewGRN, onPrintGRN }: FindGRNDialogProps) {
   const [filters, setFilters] = useState<GRNFilters>(initialFilters);
@@ -128,96 +123,92 @@ export function FindGRNDialog({ open, onOpenChange, vendors, onViewGRN, onPrintG
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-[500px] p-0 bg-gray-100 border border-gray-400 gap-0">
-          <DialogHeader className="bg-gray-300 px-3 py-2 border-b border-gray-400">
-            <DialogTitle className="text-sm font-medium text-gray-800">
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Search className="h-5 w-5 text-primary" />
               Find Goods Receipt Notes
             </DialogTitle>
+            <DialogDescription>
+              Search existing GRNs by number, date, supplier, or purchase order.
+            </DialogDescription>
           </DialogHeader>
 
-          <div className="p-4 space-y-4 bg-gray-100">
+          <div className="space-y-4 py-2">
             {/* GRN Range */}
-            <div className="flex items-center gap-2">
-              <ErpLabel className="w-28 text-right">GRN Number</ErpLabel>
-              <ErpInput
-                value={filters.grnFrom}
-                onChange={(e) => updateFilter("grnFrom", e.target.value)}
-                placeholder="From"
-                className="w-28"
-              />
-              <span className="text-xs text-gray-700">-</span>
-              <ErpInput
-                value={filters.grnTo}
-                onChange={(e) => updateFilter("grnTo", e.target.value)}
-                placeholder="To"
-                className="w-28"
-              />
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">GRN Number Range</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  value={filters.grnFrom}
+                  onChange={(e) => updateFilter("grnFrom", e.target.value)}
+                  placeholder="From"
+                />
+                <span className="text-muted-foreground text-sm">–</span>
+                <Input
+                  value={filters.grnTo}
+                  onChange={(e) => updateFilter("grnTo", e.target.value)}
+                  placeholder="To"
+                />
+              </div>
             </div>
 
             {/* Date Range */}
-            <div className="flex items-center gap-2">
-              <ErpLabel className="w-28 text-right">Receipt Date</ErpLabel>
-              <ErpInput
-                type="date"
-                value={filters.dateFrom}
-                onChange={(e) => updateFilter("dateFrom", e.target.value)}
-                className="w-32"
-              />
-              <span className="text-xs text-gray-700">-</span>
-              <ErpInput
-                type="date"
-                value={filters.dateTo}
-                onChange={(e) => updateFilter("dateTo", e.target.value)}
-                className="w-32"
-              />
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Receipt Date Range</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="date"
+                  value={filters.dateFrom}
+                  onChange={(e) => updateFilter("dateFrom", e.target.value)}
+                />
+                <span className="text-muted-foreground text-sm">–</span>
+                <Input
+                  type="date"
+                  value={filters.dateTo}
+                  onChange={(e) => updateFilter("dateTo", e.target.value)}
+                />
+              </div>
             </div>
 
             {/* Supplier */}
-            <div className="flex items-center gap-2">
-              <ErpLabel className="w-28 text-right">Supplier</ErpLabel>
-              <select
-                value={filters.supplier}
-                onChange={(e) => updateFilter("supplier", e.target.value)}
-                className="h-7 px-2 text-sm bg-white text-gray-900 border border-gray-300 focus:outline-none flex-1 max-w-[280px]"
-              >
-                <option value="">All Suppliers</option>
-                {vendors.map((vendor) => (
-                  <option key={vendor} value={vendor}>
-                    {vendor}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Supplier</Label>
+              <Select value={filters.supplier || "all"} onValueChange={(v) => updateFilter("supplier", v === "all" ? "" : v)}>
+                <SelectTrigger>
+                  <SelectValue placeholder="All Suppliers" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Suppliers</SelectItem>
+                  {vendors.map((vendor) => (
+                    <SelectItem key={vendor} value={vendor}>
+                      {vendor}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             {/* PO Number */}
-            <div className="flex items-center gap-2">
-              <ErpLabel className="w-28 text-right">PO Number</ErpLabel>
-              <ErpInput
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">PO Number</Label>
+              <Input
                 value={filters.poNumber}
                 onChange={(e) => updateFilter("poNumber", e.target.value)}
                 placeholder="Enter PO Number"
-                className="flex-1 max-w-[280px]"
               />
             </div>
           </div>
 
-          {/* Footer Buttons */}
-          <div className="flex justify-center gap-2 p-4 border-t border-gray-400 bg-gray-200">
-            <Button
-              variant="outline"
-              onClick={handleClear}
-              className="h-8 px-6 text-sm bg-gray-100 hover:bg-gray-200 border-gray-400 text-gray-700"
-            >
+          <DialogFooter>
+            <Button variant="outline" onClick={handleClear}>
               Clear
             </Button>
-            <Button
-              onClick={handleFind}
-              disabled={isSearching}
-              className="h-8 px-6 text-sm bg-blue-600 hover:bg-blue-700 text-white"
-            >
+            <Button onClick={handleFind} disabled={isSearching}>
+              <Search className="h-4 w-4 mr-2" />
               {isSearching ? "Searching..." : "Find"}
             </Button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

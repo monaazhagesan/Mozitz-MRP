@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Download, Eye, CheckCircle, XCircle, Printer, Filter, X, ChevronLeft, ChevronRight } from "lucide-react";
+import { Search, Plus, Download, Eye, CheckCircle, XCircle, Printer, Filter, X, ChevronLeft, ChevronRight, PackageSearch, Receipt } from "lucide-react";
 import axios from "axios";
 import {
   Table,
@@ -18,6 +18,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   Popover,
@@ -31,7 +32,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useState, useEffect, useMemo } from "react";
@@ -90,9 +90,6 @@ const GRN = () => {
   const [showReceiptMode, setShowReceiptMode] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   
-  // Tabs state
-  const [activeTab, setActiveTab] = useState("lines");
-
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [filterVendor, setFilterVendor] = useState<string>("all");
@@ -670,325 +667,216 @@ const handleCreateReceipt = async () => {
           </div>
         </div>
 
-        {/* Find Expected Receipts Dialog */}
+        {/* Create Goods Receipt Dialog */}
         <Dialog open={open} onOpenChange={setOpen}>
-          <DialogContent className="max-w-7xl max-h-[95vh] overflow-hidden flex flex-col p-0">
-            {/* Receipt Number Display - Above Header */}
-            {showReceiptMode && receiptNumber && (
-              <div className="bg-[#ffffcc] border-b border-[#ccc] px-4 py-2 flex items-center gap-4">
-                <Label className="text-sm font-medium">Receipt Number:</Label>
-                <span className="text-sm font-bold text-primary">{receiptNumber}</span>
+          <DialogContent className="max-w-6xl max-h-[92vh] overflow-hidden flex flex-col p-0 gap-0">
+            <DialogHeader className="px-6 py-4 border-b space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <DialogTitle className="flex items-center gap-2 text-lg">
+                    <PackageSearch className="h-5 w-5 text-primary" />
+                    Create Goods Receipt
+                  </DialogTitle>
+                  <DialogDescription>
+                    Search a purchase order and record what's been received against it.
+                  </DialogDescription>
+                </div>
+                {hasSearched && poLines.length > 0 && !showReceiptMode && (
+                  <Button onClick={handleReceipt} size="sm" variant="secondary">
+                    <Receipt className="h-4 w-4 mr-2" />
+                    Generate Receipt No.
+                  </Button>
+                )}
               </div>
-            )}
-            
-            {/* ERP-style Header */}
-            <div className="bg-[#4a6da7] text-white px-4 py-2 flex items-center justify-between">
-              <span className="text-sm font-medium">Find Expected Receipts (M1)</span>
-              {hasSearched && poLines.length > 0 && !showReceiptMode && (
-                <Button 
-                  onClick={handleReceipt} 
-                  size="sm" 
-                  variant="secondary"
-                  className="bg-white text-[#4a6da7] hover:bg-gray-100"
-                >
-                  Receipt
-                </Button>
-              )}
-            </div>
-            
-            <div className="flex flex-col flex-1 overflow-hidden">
-              {/* Search Criteria Section */}
-              <div className="p-4 border-b bg-[#d4dce8]">
-                <Tabs defaultValue="supplier" className="w-full">
-                  <TabsList className="bg-transparent border-0 p-0 h-auto">
-                    <TabsTrigger 
-                      value="supplier" 
-                      className="bg-[#f0f4f8] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm"
-                    >
-                      Supplier and Internal
-                    </TabsTrigger>
-                    <TabsTrigger 
-                      value="customer" 
-                      className="bg-[#d4dce8] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm ml-1"
-                    >
-                      Customer
-                    </TabsTrigger>
-                  </TabsList>
-                  
-                  <TabsContent value="supplier" className="mt-0 bg-[#e8eef4] p-6 border border-t-0 border-gray-300">
-                    <div className="space-y-4">
-                      {/* Operating Unit */}
-                      <div className="flex items-center">
-                        <Label className="w-32 text-right text-sm font-medium pr-3">Operating Unit</Label>
-                        <Input 
-                          value="Vision Operations" 
-                          readOnly 
-                          className="h-8 w-56 bg-[#ffffcc] border-gray-400 text-sm"
-                        />
-                      </div>
-                      
-                      {/* Source Type */}
-                      <div className="flex items-center">
-                        <Label className="w-32 text-right text-sm font-medium pr-3">Source Type</Label>
-                        <Input 
-                          value="All" 
-                          readOnly 
-                          className="h-8 w-56 bg-[#ffffcc] border-gray-400 text-sm"
-                        />
-                      </div>
-                      
-                      {/* Purchase Order */}
-                      <div className="flex items-center">
-                        <Label className="w-32 text-right text-sm font-medium pr-3">Purchase Order</Label>
-                        <Input 
-                          value={searchPONumber}
-                          onChange={(e) => setSearchPONumber(e.target.value)}
-                          placeholder="Enter PO Number"
-                          className="h-8 w-56 border-gray-400 text-sm"
-                          onKeyDown={(e) => e.key === 'Enter' && handleFind()}
-                        />
-                      </div>
-                      
-                      {/* Supplier (auto-populated) */}
-                      <div className="flex items-center">
-                        <Label className="w-32 text-right text-sm font-medium pr-3">Supplier</Label>
-                        <Input 
-                          value={supplierDetails?.vendor || ""} 
-                          readOnly 
-                          className="h-8 w-56 bg-gray-100 border-gray-400 text-sm"
-                        />
-                      </div>
-                    </div>
-                  </TabsContent>
-                  
-                  <TabsContent value="customer" className="mt-0 bg-[#d4dce8] p-4 border-t-0">
-                    <p className="text-sm text-muted-foreground">Customer receipt options...</p>
-                  </TabsContent>
-                </Tabs>
-              </div>
-              
-              {/* Action Buttons */}
-              <div className="flex justify-center gap-3 p-3 bg-[#d4dce8] border-b">
-                <Button variant="outline" className="min-w-[100px]">
-                  Unordered
-                </Button>
-                <Button variant="outline" onClick={handleClear} className="min-w-[100px]">
-                  Clear
-                </Button>
-                <Button onClick={handleFind} disabled={isSearching} className="min-w-[100px]">
-                  {isSearching ? "Finding..." : "Find"}
-                </Button>
-              </div>
-              
-              {/* Results Section - Receipts Table */}
-              {hasSearched && poLines.length > 0 && (
-                <div className="flex-1 overflow-hidden flex flex-col">
-                  {/* Receipts Header */}
-                  <div className="bg-[#4a6da7] text-white px-4 py-2">
-                    <span className="text-sm font-medium">Receipts (M1)</span>
-                  </div>
-                  
-                  {/* Receipts Tabs */}
-                  <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col">
-                    <TabsList className="bg-[#d4dce8] border-b p-0 h-auto rounded-none justify-start">
-                      <TabsTrigger 
-                        value="lines" 
-                        className="bg-[#e8ecf0] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm"
-                      >
-                        Lines
-                      </TabsTrigger>
-                      <TabsTrigger 
-                        value="details" 
-                        className="bg-[#e8ecf0] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm ml-0.5"
-                      >
-                        Details
-                      </TabsTrigger>
-                      <TabsTrigger 
-                        value="currency" 
-                        className="bg-[#e8ecf0] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm ml-0.5"
-                      >
-                        Currency
-                      </TabsTrigger>
-                      <TabsTrigger 
-                        value="orderInfo" 
-                        className="bg-[#e8ecf0] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm ml-0.5"
-                      >
-                        Order Information
-                      </TabsTrigger>
-                      <TabsTrigger 
-                        value="shipmentInfo" 
-                        className="bg-[#e8ecf0] data-[state=active]:bg-white border border-b-0 rounded-t-md px-4 py-1 text-sm ml-0.5"
-                      >
-                        Shipment Information
-                      </TabsTrigger>
-                    </TabsList>
-                    
-                    <TabsContent value="lines" className="flex-1 flex flex-col m-0 overflow-hidden">
-                      {/* Lines Table */}
-                      <div className="flex-1 overflow-auto border-x">
-                        <Table>
-                          <TableHeader className="sticky top-0 bg-[#e8ecf0]">
-                            <TableRow>
-                              <TableHead className="w-10 border-r"></TableHead>
-                              <TableHead className="border-r text-xs">Receive Qty</TableHead>
-                              <TableHead className="border-r text-xs">UOM</TableHead>
-                              <TableHead className="border-r text-xs">Pending Qty</TableHead>
-                              <TableHead className="border-r text-xs">Destination Type</TableHead>
-                              <TableHead className="border-r text-xs">Item</TableHead>
-                              <TableHead className="border-r text-xs">Rev</TableHead>
-                              <TableHead className="border-r text-xs">Description</TableHead>
-                              <TableHead className="border-r text-xs">Accepted</TableHead>
-                              <TableHead className="border-r text-xs">Rejected</TableHead>
-                              <TableHead className="text-xs">Rejection Reason</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {poLines.map((line) => (
-                              <TableRow key={line.id} className={line.selected ? "bg-accent/50" : ""}>
-                                <TableCell className="border-r">
-                                  <Checkbox 
-                                    checked={line.selected}
-                                    onCheckedChange={() => toggleLineSelection(line.id)}
-                                  />
-                                </TableCell>
-                                <TableCell className="border-r">
-                                  <Input
-                                    type="number"
-                                    value={line.receiveQty || ''}
-                                    onChange={(e) => updateLineField(line.id, 'receiveQty', Number(e.target.value))}
-                                    className="h-7 w-20"
-                                    min={0}
-                                    max={line.pendingQuantity}
-                                  />
-                                </TableCell>
-                                <TableCell className="border-r text-sm">{line.uom}</TableCell>
-                                <TableCell className="border-r text-sm">{line.pendingQuantity}</TableCell>
-                                <TableCell className="border-r text-sm font-medium">{line.destinationType}</TableCell>
-                                <TableCell className="border-r text-sm font-medium text-primary">{line.itemCode}</TableCell>
-                                <TableCell className="border-r text-sm">{line.rev}</TableCell>
-                                <TableCell className="border-r text-sm max-w-[200px] truncate">{line.description}</TableCell>
-                                <TableCell className="border-r">
-                                  <Input
-                                    type="number"
-                                    value={line.acceptedQty || ''}
-                                    onChange={(e) => updateLineField(line.id, 'acceptedQty', Number(e.target.value))}
-                                    className="h-7 w-16"
-                                    min={0}
-                                    max={line.receiveQty}
-                                    disabled={line.receiveQty === 0}
-                                  />
-                                </TableCell>
-                                <TableCell className="border-r">
-                                  <Input
-                                    type="number"
-                                    value={line.rejectedQty || ''}
-                                    onChange={(e) => updateLineField(line.id, 'rejectedQty', Number(e.target.value))}
-                                    className="h-7 w-16"
-                                    min={0}
-                                    max={line.receiveQty}
-                                    disabled={line.receiveQty === 0}
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <Input
-                                    value={line.rejectionReason}
-                                    onChange={(e) => updateLineField(line.id, 'rejectionReason', e.target.value)}
-                                    className="h-7 min-w-[120px]"
-                                    placeholder="Reason"
-                                    disabled={line.rejectedQty === 0}
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </div>
-                      
-                      {/* Bottom Details Section */}
-                      <div className="bg-[#d4dce8] p-3 border-t">
-                        <div className="grid grid-cols-4 gap-x-6 gap-y-2">
-                          <div className="flex items-center gap-2">
-                            <Label className="w-24 text-right text-xs">Operating Unit</Label>
-                            <span className="text-xs">Vision Operations</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Label className="w-20 text-right text-xs">Order Type</Label>
-                            <span className="text-xs">{supplierDetails?.orderType}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Label className="w-20 text-right text-xs">Receipt Date</Label>
-                            <Input 
-                              type="date" 
-                              value={receiptDate}
-                              onChange={(e) => setReceiptDate(e.target.value)}
-                              className="h-6 text-xs flex-1"
-                            />
-                          </div>
-                          <div />
-                          
-                          <div className="flex items-center gap-2">
-                            <Label className="w-24 text-right text-xs">Supplier</Label>
-                            <span className="text-xs">{supplierDetails?.vendor}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Label className="w-20 text-right text-xs">Order</Label>
-                            <span className="text-xs">{supplierDetails?.poNumber}</span>
-                          </div>
-                          <div className="col-span-2" />
-                          
-                          <div className="flex items-center gap-2">
-                            <Label className="w-24 text-right text-xs">Destination</Label>
-                            <span className="text-xs">--RIP--</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Label className="w-20 text-right text-xs">Due Date</Label>
-                            <span className="text-xs">{supplierDetails?.dueDate}</span>
-                          </div>
-                        </div>
-                      </div>
-                      
-                      {/* Action Buttons at Bottom */}
-                      <div className="flex justify-between p-3 bg-[#d4dce8] border-t">
-                        <div className="flex gap-2">
-                          <Button variant="outline" size="sm">Lot - Serial</Button>
-                          <Button variant="outline" size="sm">Cascade</Button>
-                        </div>
-                        <div className="flex gap-2">
-                          <Button variant="outline" size="sm">Express</Button>
-                          <Button 
-                            onClick={handleCreateReceipt} 
-                            size="sm"
-                            disabled={isSubmitting}
-                          >
-                            {isSubmitting ? "Creating..." : "Create Receipt"}
-                          </Button>
-                        </div>
-                      </div>
-                    </TabsContent>
-                    
-                    <TabsContent value="details" className="flex-1 p-4 m-0">
-                      <p className="text-muted-foreground">Detailed item information...</p>
-                    </TabsContent>
-                    
-                    <TabsContent value="currency" className="flex-1 p-4 m-0">
-                      <p className="text-muted-foreground">Currency information...</p>
-                    </TabsContent>
-                    
-                    <TabsContent value="orderInfo" className="flex-1 p-4 m-0">
-                      <p className="text-muted-foreground">Order information details...</p>
-                    </TabsContent>
-                    
-                    <TabsContent value="shipmentInfo" className="flex-1 p-4 m-0">
-                      <p className="text-muted-foreground">Shipment information...</p>
-                    </TabsContent>
-                  </Tabs>
+
+              {showReceiptMode && receiptNumber && (
+                <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+                  <Receipt className="h-4 w-4 text-primary shrink-0" />
+                  <span className="text-sm text-muted-foreground">Receipt Number:</span>
+                  <span className="text-sm font-semibold text-primary">{receiptNumber}</span>
                 </div>
               )}
-              
+            </DialogHeader>
+
+            <div className="flex flex-col flex-1 overflow-y-auto">
+              {/* Search Criteria */}
+              <div className="p-6 border-b bg-muted/20">
+                <h3 className="text-sm font-semibold text-foreground mb-4">Search Criteria</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Operating Unit</Label>
+                    <Input value="Vision Operations" readOnly className="bg-muted/50 text-muted-foreground" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Source Type</Label>
+                    <Input value="All" readOnly className="bg-muted/50 text-muted-foreground" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Purchase Order</Label>
+                    <Input
+                      value={searchPONumber}
+                      onChange={(e) => setSearchPONumber(e.target.value)}
+                      placeholder="Enter PO Number"
+                      onKeyDown={(e) => e.key === 'Enter' && handleFind()}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Supplier</Label>
+                    <Input
+                      value={supplierDetails?.vendor || ""}
+                      readOnly
+                      placeholder="Auto-filled after search"
+                      className="bg-muted/50 text-muted-foreground"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 mt-4">
+                  <Button variant="outline" onClick={handleClear}>Clear</Button>
+                  <Button onClick={handleFind} disabled={isSearching}>
+                    <Search className="h-4 w-4 mr-2" />
+                    {isSearching ? "Finding..." : "Find"}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Results Section */}
+              {hasSearched && poLines.length > 0 && (
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  {/* PO Summary */}
+                  <div className="flex flex-wrap items-center gap-x-8 gap-y-2 px-6 py-3 border-b bg-card text-sm">
+                    <div>
+                      <span className="text-xs text-muted-foreground block">PO Number</span>
+                      <span className="font-medium">{supplierDetails?.poNumber}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Supplier</span>
+                      <span className="font-medium">{supplierDetails?.vendor}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Supplier Site</span>
+                      <span className="font-medium">{supplierDetails?.supplierSite}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Order Type</span>
+                      <span className="font-medium">{supplierDetails?.orderType}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Due Date</span>
+                      <span className="font-medium">{supplierDetails?.dueDate}</span>
+                    </div>
+                  </div>
+
+                  {/* Lines Table */}
+                  <div className="flex-1 overflow-auto">
+                    <Table>
+                      <TableHeader className="sticky top-0 bg-muted/40 z-10">
+                        <TableRow>
+                          <TableHead className="w-10"></TableHead>
+                          <TableHead className="text-xs">Item</TableHead>
+                          <TableHead className="text-xs">Description</TableHead>
+                          <TableHead className="text-xs">Rev</TableHead>
+                          <TableHead className="text-xs">UOM</TableHead>
+                          <TableHead className="text-xs text-right">Pending Qty</TableHead>
+                          <TableHead className="text-xs">Receive Qty</TableHead>
+                          <TableHead className="text-xs">Accepted</TableHead>
+                          <TableHead className="text-xs">Rejected</TableHead>
+                          <TableHead className="text-xs">Rejection Reason</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {poLines.map((line) => (
+                          <TableRow key={line.id} className={line.selected ? "bg-accent/40" : ""}>
+                            <TableCell>
+                              <Checkbox
+                                checked={line.selected}
+                                onCheckedChange={() => toggleLineSelection(line.id)}
+                              />
+                            </TableCell>
+                            <TableCell className="text-sm font-medium text-primary whitespace-nowrap">{line.itemCode}</TableCell>
+                            <TableCell className="text-sm max-w-[220px] truncate">{line.description}</TableCell>
+                            <TableCell className="text-sm text-muted-foreground">{line.rev}</TableCell>
+                            <TableCell className="text-sm text-muted-foreground">{line.uom}</TableCell>
+                            <TableCell className="text-sm text-right">{line.pendingQuantity}</TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                value={line.receiveQty || ''}
+                                onChange={(e) => updateLineField(line.id, 'receiveQty', Number(e.target.value))}
+                                className="h-8 w-20"
+                                min={0}
+                                max={line.pendingQuantity}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                value={line.acceptedQty || ''}
+                                onChange={(e) => updateLineField(line.id, 'acceptedQty', Number(e.target.value))}
+                                className="h-8 w-16"
+                                min={0}
+                                max={line.receiveQty}
+                                disabled={line.receiveQty === 0}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                value={line.rejectedQty || ''}
+                                onChange={(e) => updateLineField(line.id, 'rejectedQty', Number(e.target.value))}
+                                className="h-8 w-16"
+                                min={0}
+                                max={line.receiveQty}
+                                disabled={line.receiveQty === 0}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                value={line.rejectionReason}
+                                onChange={(e) => updateLineField(line.id, 'rejectionReason', e.target.value)}
+                                className="h-8 min-w-[140px]"
+                                placeholder="Reason"
+                                disabled={line.rejectedQty === 0}
+                              />
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  {/* Receipt Details + Submit */}
+                  <div className="border-t bg-muted/20 px-6 py-4 space-y-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-muted-foreground">Receipt Date</Label>
+                        <Input
+                          type="date"
+                          value={receiptDate}
+                          onChange={(e) => setReceiptDate(e.target.value)}
+                          className="h-9"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-xs text-muted-foreground block">Operating Unit</span>
+                        <span className="text-sm font-medium">Vision Operations</span>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button onClick={handleCreateReceipt} disabled={isSubmitting}>
+                        <CheckCircle className="h-4 w-4 mr-2" />
+                        {isSubmitting ? "Creating..." : "Create Receipt"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* No Results Message */}
               {hasSearched && poLines.length === 0 && !isSearching && (
-                <div className="flex-1 flex items-center justify-center p-8 text-muted-foreground">
-                  No pending PO lines found for the specified criteria.
+                <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-muted-foreground">
+                  <PackageSearch className="h-8 w-8 opacity-40" />
+                  <p className="text-sm">No pending PO lines found for the specified criteria.</p>
                 </div>
               )}
             </div>
