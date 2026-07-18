@@ -105,15 +105,7 @@ const Layout = ({ children }: LayoutProps) => {
         },
         { name: "MRP", href: "/purchase/mrp-run", icon: Clipboard },
         { name: "Purchase Order", href: "/purchase/purchase-orders", icon: FileText },
-        {
-          name: "Vendor Management", icon: Building2,
-          items: [
-            { name: "Vendor Onboarding", href: "/purchase/vendors", icon: Users },
-            { name: "RFQ Management", href: "/purchase/rfq-management", icon: FileText },
-            { name: "Award Quotation", href: "/purchase/vendor-quotations", icon: Receipt },
-            { name: "E-Auction Vendors", href: "/purchase/e-auction", icon: Wallet },
-          ],
-        },
+        { name: "Bills", href: "/purchase/bills", icon: Receipt },
       ],
     },
     {

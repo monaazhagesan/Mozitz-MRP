@@ -3,6 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\PurchaseOrder;
+use App\Models\PurchaseOrderLine;
+use App\Models\GRN;
+use App\Models\GRNItem;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB; // ✅ Add this import
 use Illuminate\Support\Facades\Auth;
@@ -20,7 +24,7 @@ class PurchaseOrderController extends Controller
 {
     $userId = Auth::id();
 
-    return PurchaseOrder::with(['lines','shipments','taxes'])
+    return PurchaseOrder::with(['lines','shipments','taxes','documents'])
         ->where('user_id', $userId)
         ->get();
 }
@@ -29,7 +33,7 @@ class PurchaseOrderController extends Controller
 {
     $userId = Auth::id();
 
-    $po = PurchaseOrder::with(['lines','shipments','taxes'])
+    $po = PurchaseOrder::with(['lines','shipments','taxes','documents'])
         ->where('user_id', $userId)
         ->findOrFail($id);
 
@@ -89,7 +93,7 @@ class PurchaseOrderController extends Controller
 {
     $userId = Auth::id();
 
-    $po = PurchaseOrder::with(['lines.taxes', 'shipments', 'taxes'])
+    $po = PurchaseOrder::with(['lines.taxes', 'shipments', 'taxes', 'documents'])
         ->where('user_id', $userId)
         ->where('po_number', $po_number)
         ->firstOrFail();
@@ -116,6 +120,70 @@ public function updateStatus(Request $request, $id)
     ]);
 }
 
+/**
+ * Recompute a PO's status from its actual GRN receipts — called after a
+ * GRN is created. Previously this comparison ran client-side against
+ * PurchaseOrderLine.received_quantity, a column that was never migrated
+ * and so was always 0/undefined; the status could never advance past
+ * "Partial" no matter how much had actually been received. The real
+ * source of truth for received quantity is the sum of accepted_quantity
+ * across every GRNItem belonging to a GRN against this PO.
+ */
+public function recalculateStatus(Request $request)
+{
+    $request->validate([
+        'po_number' => 'required|string',
+    ]);
+
+    $po = PurchaseOrder::where('user_id', Auth::id())
+        ->where('po_number', $request->po_number)
+        ->first();
+
+    if (!$po) {
+        return response()->json(['message' => 'Purchase order not found'], 404);
+    }
+
+    // Only Approved/Partial/Completed ever transition based on receipts —
+    // leave Awaiting Approval / Cancel alone.
+    if (!in_array($po->status, ['Approved', 'Partial', 'Completed'])) {
+        return response()->json(['po' => $po]);
+    }
+
+    $orderedByItem = PurchaseOrderLine::where('po_id', $po->id)
+        ->get()
+        ->groupBy('item_code')
+        ->map(fn ($lines) => (float) $lines->sum('quantity'));
+
+    $grnIds = GRN::where('po_number', $po->po_number)->pluck('id');
+
+    $receivedByItem = GRNItem::whereIn('grn_id', $grnIds)
+        ->get()
+        ->groupBy('item_code')
+        ->map(fn ($items) => (float) $items->sum('accepted_quantity'));
+
+    $anyReceived = false;
+    $allFullyReceived = $orderedByItem->isNotEmpty();
+
+    foreach ($orderedByItem as $itemCode => $orderedQty) {
+        $receivedQty = (float) ($receivedByItem[$itemCode] ?? 0);
+        if ($receivedQty > 0) {
+            $anyReceived = true;
+        }
+        if ($receivedQty < $orderedQty) {
+            $allFullyReceived = false;
+        }
+    }
+
+    $newStatus = $allFullyReceived ? 'Completed' : ($anyReceived ? 'Partial' : $po->status);
+
+    if ($po->status !== $newStatus) {
+        $po->status = $newStatus;
+        $po->save();
+    }
+
+    return response()->json(['po' => $po]);
+}
+
 public function generatePDF(Request $request)
 {
     $poNumber = $request->input('poNumber');
@@ -131,7 +199,21 @@ public function generatePDF(Request $request)
         ], 404);
     }
 
-    $html = view('pdf.purchase-order', compact('po'))->render();
+    $company = User::find($po->user_id);
+
+    // Same per-line received-quantity computation used by the View Purchase
+    // Order screen, so the PDF's status column matches what's shown there.
+    $grnIds = GRN::where('po_number', $po->po_number)->pluck('id');
+    $receivedByItem = GRNItem::whereIn('grn_id', $grnIds)
+        ->get()
+        ->groupBy('item_code')
+        ->map(fn ($items) => (float) $items->sum('accepted_quantity'));
+
+    $po->lines->each(function ($line) use ($receivedByItem) {
+        $line->received_quantity = (float) ($receivedByItem[$line->item_code] ?? 0);
+    });
+
+    $html = view('pdf.purchase-order', compact('po', 'company'))->render();
 
     return response()->json(['html' => $html]);
 }

@@ -69,6 +69,11 @@ class PurchaseOrder extends Model
         return $this->hasMany(PurchaseOrderTax::class, 'po_id');
     }
 
+    public function documents()
+    {
+        return $this->hasMany(PurchaseOrderDocument::class, 'po_id');
+    }
+
      public function user()
     {
         return $this->belongsTo(User::class, 'user_id');

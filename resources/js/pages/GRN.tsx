@@ -558,30 +558,14 @@ const handleCreateReceipt = async () => {
       }
     } 
 
-    // 6️⃣ Update PO status
+    // 6️⃣ Update PO status — recomputed server-side from actual GRN
+    // receipts (accepted_quantity summed across every GRN against this PO),
+    // rather than a per-line received_quantity that was never tracked here.
   const updatePOStatus = async (poNumber: string) => {
   try {
-    const poRes = await axios.get(
-      `/api/purchase-orders/by-number/${encodeURIComponent(poNumber)}`
-    );
-    const poData = poRes.data;
-
-    if (!poData?.id) {
-      console.error("PO data missing ID", poData);
-      return;
-    }
-
-    const allFullyReceived = (poData.lines || []).every(
-      (line: any) => Number(line.received_quantity || 0) >= Number(line.quantity)
-    );
-    const newStatus = allFullyReceived ? "Completed" : "Partial";
-
-    if (poData.status !== newStatus) {
-      // ✅ Call the dedicated status endpoint
-      await axios.patch(`/api/purchase-orders/${poData.id}/status`, {
-        status: newStatus,
-      });
-    }
+    await axios.post("/api/purchase-orders/recalculate-status", {
+      po_number: poNumber,
+    });
   } catch (err: any) {
     console.error("Failed to update PO status:", err.response?.data || err.message);
   }

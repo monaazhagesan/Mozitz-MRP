@@ -17,11 +17,15 @@ class VendorController extends Controller
         $this->middleware('web');
     }
 
-   public function index()
+   public function index(Request $request)
 {
-    return response()->json(
-        Vendor::where('user_id', Auth::id())->get()
-    );
+    $query = Vendor::where('user_id', Auth::id());
+
+    if ($request->filled('status')) {
+        $query->where('status', $request->query('status'));
+    }
+
+    return response()->json($query->get());
 }
 
   public function store(Request $request)

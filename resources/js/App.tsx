@@ -16,6 +16,7 @@ import Planning from "./pages/Planning";
 import ShopFloor from "./pages/ShopFloor";
 import Dashboard from "./pages/Dashboard";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import Bills from "./pages/Bills";
 import MRPRun from "./pages/MRPRun";
 import RFQManagement from "./pages/RFQManagement";
 import VendorQuotations from "./pages/VendorQuotations";
@@ -71,6 +72,7 @@ const App = () => (
             <Route path="/accounting/credit-notes" element={<ProtectedRoute><CreditNotes /></ProtectedRoute>} />
             <Route path="/purchase/vendors" element={<ProtectedRoute><Vendors /></ProtectedRoute>} />
               <Route path="/purchase/purchase-orders" element={<ProtectedRoute><PurchaseOrders /></ProtectedRoute>} />
+            <Route path="/purchase/bills" element={<ProtectedRoute><Bills /></ProtectedRoute>} />
             <Route path="/purchase/rfq-management" element={<ProtectedRoute><RFQManagement /></ProtectedRoute>} />
             <Route path="/purchase/vendor-quotations" element={<ProtectedRoute><VendorQuotations /></ProtectedRoute>} />
             <Route path="/purchase/mrp-run" element={<ProtectedRoute><MRPRun /></ProtectedRoute>} />

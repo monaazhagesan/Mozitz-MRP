@@ -44,6 +44,8 @@ use App\Http\Controllers\CreditNoteItemController;
 use App\Http\Controllers\PurchaseOrderController;
 use App\Http\Controllers\PurchaseOrderLineController;
 use App\Http\Controllers\PurchaseOrderShipmentController;
+use App\Http\Controllers\PurchaseOrderDocumentController;
+use App\Http\Controllers\BillController;
 use App\Http\Controllers\PurchaseOrderTaxController;
 use App\Http\Controllers\GRNItemController;
 use App\Http\Controllers\StockTransactionController;
@@ -303,6 +305,7 @@ Route::post('/purchase-order-shipments', [PurchaseOrderShipmentController::class
 Route::post('/purchase-order-taxes', [PurchaseOrderTaxController::class,'store']);
 
 Route::get('/purchase-orders/by-number/{po_number}', [PurchaseOrderController::class, 'showByNumber']);
+Route::post('/purchase-orders/recalculate-status', [PurchaseOrderController::class, 'recalculateStatus']);
 
 Route::patch('/purchase_orders/{po_number}', [PurchaseOrderController::class, 'updateStatus']);
 Route::post('/generate-po-pdf', [PurchaseOrderController::class, 'generatePDF']);
@@ -325,6 +328,20 @@ Route::put('/purchase-order-taxes/{id}', [PurchaseOrderTaxController::class,'upd
 Route::delete('/purchase-order-taxes/{id}', [PurchaseOrderTaxController::class,'destroy']);
 
 Route::delete('/purchase-order-lines/by-po/{po_id}', [PurchaseOrderLineController::class, 'deleteByPO']);
+
+// Reference document attachments
+Route::get('/purchase-order-documents', [PurchaseOrderDocumentController::class, 'index']);
+Route::post('/purchase-order-documents', [PurchaseOrderDocumentController::class, 'store']);
+Route::delete('/purchase-order-documents/{id}', [PurchaseOrderDocumentController::class, 'destroy']);
+
+// Bills (Convert to Bill from a Purchase Order)
+Route::get('/bills', [BillController::class, 'index']);
+Route::post('/bills', [BillController::class, 'store']);
+Route::get('/bills/{id}', [BillController::class, 'show']);
+Route::put('/bills/{id}', [BillController::class, 'update']);
+Route::delete('/bills/{id}', [BillController::class, 'destroy']);
+Route::post('/bills/{id}/payments', [BillController::class, 'recordPayment']);
+Route::post('/bills/{id}/attachment', [BillController::class, 'uploadAttachment']);
 
 Route::get('/grn/check', [GRNController::class, 'check']);
 Route::post('/grn', [GRNController::class, 'store']);
