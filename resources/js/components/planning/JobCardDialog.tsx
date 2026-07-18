@@ -247,18 +247,33 @@ export const JobCardDialog = ({
     }));
 
     try {
+      // Fetch every BOM revision for this item (not just Active ones) so a
+      // Draft-only BOM can be called out by name instead of the job silently
+      // getting created with zero components — a job creation flow that has
+      // repeatedly caught users off guard (they only discover the empty
+      // Quantities tab after the job already exists).
       const res = await axios.get("/api/bom-headers", {
-        params: { item_code: code, status: "Active", limit: 1 },
+        params: { item_code: code, limit: 1 },
       });
 
-      const bom = Array.isArray(res.data) ? res.data[0] : res.data?.data?.[0];
+      const headers = Array.isArray(res.data) ? res.data : res.data?.data || [];
+      const activeBom = headers.find((h: any) => h.status === "Active");
 
-      if (bom?.id) {
+      if (activeBom?.id) {
         loadItemData(code, parseFloat(jobData.quantity) || 1);
       } else {
         setBomItems([]);
         setBomQuantities([]);
         setOperations([]);
+
+        toast({
+          title: headers.length > 0 ? "BOM Not Active" : "No BOM Found",
+          description:
+            headers.length > 0
+              ? `${code} has a BOM in "${headers[0].status}" status but no Active revision. This job will be created with no components — activate the BOM first if it should carry materials.`
+              : `${code} has no BOM defined. This job will be created with no components.`,
+          variant: "destructive",
+        });
       }
     } catch (err) {
       console.error("BOM check failed", err);

@@ -28,14 +28,15 @@ class JobController extends Controller
     }
 
     /**
-     * Reserve BOM component quantities for a job. Locks each InventoryStock row,
-     * validates availability for all components before committing any of them,
-     * and returns a shortage list (or null) so the caller can roll back on failure.
+     * Reserve BOM component quantities for a job. Locks each InventoryStock row
+     * and reserves whatever is available per component — a shortfall is
+     * reported back via $shortages as a warning, not a blocking failure, so
+     * job creation always succeeds and purchasing/production can react to
+     * the reported deficit instead.
      */
     private function reserveComponents($components, string $jobNumber, float $jobQty, ?array &$shortages = null)
     {
         $shortages = [];
-        $locked = [];
 
         foreach ($components as $comp) {
             $itemCode = $comp['component'] ?? null;
@@ -52,7 +53,8 @@ class JobController extends Controller
 
             $onHand = $stock ? (float) $stock->quantity_on_hand : 0;
             $allocated = $stock ? (float) $stock->allocated_quantity : 0;
-            $available = $onHand - $allocated;
+            $available = max(0, $onHand - $allocated);
+            $reserveQty = min($qty, $available);
 
             if ($qty > $available) {
                 $shortages[] = [
@@ -62,36 +64,31 @@ class JobController extends Controller
                     'available' => $available,
                     'deficit' => $qty - $available,
                 ];
+            }
+
+            if (!$stock || $reserveQty <= 0) {
                 continue;
             }
 
-            $locked[] = ['stock' => $stock, 'item_code' => $itemCode, 'qty' => $qty];
-        }
-
-        if (!empty($shortages)) {
-            return false;
-        }
-
-        foreach ($locked as $entry) {
-            $entry['stock']->allocated_quantity = (float) $entry['stock']->allocated_quantity + $entry['qty'];
-            $entry['stock']->save();
+            $stock->allocated_quantity = $allocated + $reserveQty;
+            $stock->save();
 
             JobAllocation::create([
                 'id' => (string) Str::uuid(),
                 'job_number' => $jobNumber,
-                'item_code' => $entry['item_code'],
-                'allocated_quantity' => $entry['qty'],
+                'item_code' => $itemCode,
+                'allocated_quantity' => $reserveQty,
                 'allocation_date' => now(),
                 'status' => 'allocated',
             ]);
 
             StockTransaction::create([
                 'user_id' => Auth::id(),
-                'item_code' => $entry['item_code'],
+                'item_code' => $itemCode,
                 'transaction_type' => 'Reservation',
                 'reference_type' => 'Job',
                 'reference_number' => $jobNumber,
-                'quantity' => $entry['qty'],
+                'quantity' => $reserveQty,
                 'notes' => "Reserved for job {$jobNumber}",
             ]);
         }
@@ -346,20 +343,12 @@ if ($existingJob) {
                 }
             }
 
-            // Reserve BOM component quantities for active jobs, blocking on shortage.
+            // Reserve BOM component quantities for active jobs. Shortages are
+            // reported back as a warning (see reserveComponents) rather than
+            // blocking creation of the job itself.
+            $shortages = [];
             if (in_array($job->status, ['Pending', 'In Progress']) && !empty($request->components)) {
-                $shortages = [];
-                $ok = $this->reserveComponents($request->components, $job->job_number, (float) $job->start, $shortages);
-
-                if (!$ok) {
-                    DB::rollBack();
-
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Insufficient stock to reserve this job',
-                        'shortages' => $shortages,
-                    ], 422);
-                }
+                $this->reserveComponents($request->components, $job->job_number, (float) $job->start, $shortages);
             }
 
             // Link back to the sales order this job fulfills, if one was
@@ -380,7 +369,10 @@ if ($existingJob) {
 
             return response()->json([
                 'success' => true,
-                'message' => 'Job created successfully',
+                'message' => !empty($shortages)
+                    ? 'Job created, but some materials are short on stock'
+                    : 'Job created successfully',
+                'shortages' => $shortages,
                 'data' => $job->load([
                     'components',
                     'quantities',

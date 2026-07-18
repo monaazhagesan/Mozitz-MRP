@@ -48,6 +48,7 @@ import {
   FileSpreadsheet,
   Filter,
   LayoutDashboard,
+  Loader2,
   MapPin,
   Package,
   Plus,
@@ -281,6 +282,11 @@ const Orders = () => {
   const [mainTab, setMainTab] = useState<MainTab>("orders");
   const [workspaceView, setWorkspaceView] = useState<OrderWorkspaceView>("new");
   const [orders, setOrders] = useState<any[]>([]);
+  // Distinguishes "orders haven't been fetched yet" from "fetched and there
+  // genuinely are none" — without it, the dashboard's stat cards and Order
+  // Status table briefly render as if there were zero orders while the
+  // initial /api/orders request is still in flight.
+  const [ordersLoading, setOrdersLoading] = useState(true);
   const [refunds, setRefunds] = useState<RefundRecord[]>([]);
   const [regularOrders, setRegularOrders] = useState<RegularOrderTemplate[]>([]);
   const [inventoryItems, setInventoryItems] = useState<any[]>([]);
@@ -1445,6 +1451,8 @@ useEffect(() => {
         description: error?.response?.data?.message || "Failed to load orders",
         variant: "destructive",
       });
+    } finally {
+      setOrdersLoading(false);
     }
   };
 
@@ -4496,13 +4504,15 @@ useEffect(() => {
     </div>
   );
 
+  const statSkeleton = <div className="mt-2 h-7 w-16 animate-pulse rounded bg-muted" />;
+
   const renderDashboard = () => (
     <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Orders This Month</div><div className="mt-2 text-2xl font-semibold text-primary">{dashboardStats.monthOrders}</div></div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Order Value</div><div className="mt-2 text-2xl font-semibold text-success"> <Money value={dashboardStats.orderValue || 0} /></div></div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Pending Delivery</div><div className="mt-2 text-2xl font-semibold text-warning">{dashboardStats.pendingDelivery}</div></div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Overdue</div><div className="mt-2 text-2xl font-semibold text-destructive">{dashboardStats.overdue}</div></div>
+        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Orders This Month</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-primary">{dashboardStats.monthOrders}</div>}</div>
+        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Order Value</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-success"> <Money value={dashboardStats.orderValue || 0} /></div>}</div>
+        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Pending Delivery</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-warning">{dashboardStats.pendingDelivery}</div>}</div>
+        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Overdue</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-destructive">{dashboardStats.overdue}</div>}</div>
       </div>
       {(() => {
         const salesBadge = (state: OrderStatusRow["salesState"], order: any) => {
@@ -4804,14 +4814,27 @@ useEffect(() => {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {computingOrderStatus && orderStatusRows.length === 0 && (
+                  {ordersLoading && (
                     <TableRow>
                       <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
-                        Checking stock, ingredients, and production status…
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Loading orders…
+                        </span>
                       </TableCell>
                     </TableRow>
                   )}
-                  {!computingOrderStatus && filteredStatusRows.length === 0 && (
+                  {!ordersLoading && computingOrderStatus && orderStatusRows.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Checking stock, ingredients, and production status…
+                        </span>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {!ordersLoading && !computingOrderStatus && filteredStatusRows.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
                         No {dashboardOrderTab === "done" ? "completed" : "open"} orders.

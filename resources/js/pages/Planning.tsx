@@ -1638,17 +1638,35 @@ if (!newJobData.completionDate) {
 
       await fetchJobs();
 
-      toast({
-        title: "Job Created",
-        description: `Job ${newJobData.jobNumber} created successfully.`,
-      });
+      const shortages = response.data?.shortages;
+      if (Array.isArray(shortages) && shortages.length > 0) {
+        toast({
+          title: "Job Created — Material Shortage",
+          description: shortages
+            .map((s: any) => `${s.item_code} — short ${s.deficit} (need ${s.required}, have ${s.available})`)
+            .join("; "),
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Job Created",
+          description: `Job ${newJobData.jobNumber} created successfully.`,
+        });
+      }
 
       setIsDialogOpen(false);
 
     } catch (error: any) {
+      const shortages = error.response?.data?.shortages;
+      const description = Array.isArray(shortages) && shortages.length > 0
+        ? shortages
+            .map((s: any) => `${s.item_code} — short ${s.deficit} (need ${s.required}, have ${s.available})`)
+            .join("; ")
+        : error.response?.data?.message || error.message || "Failed to create job";
+
       toast({
         title: "Error Creating Job",
-        description: error.message || "Failed to create job",
+        description,
         variant: "destructive",
       });
     }

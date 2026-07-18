@@ -8,7 +8,6 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Plus, Search, FileText, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
@@ -433,7 +432,6 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
               <div className="space-y-2">
                 <h3 className="font-semibold text-sm text-foreground">BOM Materials</h3>
                 <div className="border rounded-lg overflow-hidden">
-                  <ScrollArea className="max-h-[300px]">
                     <Table>
                       <TableHeader>
                         <TableRow className="bg-muted/50">
@@ -475,7 +473,6 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
                         })}
                       </TableBody>
                     </Table>
-                  </ScrollArea>
                 </div>
               </div>
             )}
