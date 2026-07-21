@@ -105,7 +105,10 @@ const mapApiItemToItem = (
   const itemTypeVal = item.item_type ?? item.itemType ?? "";
   const qtyOnHand = Number(item.quantityOnHand ?? item.quantity_on_hand ?? 0);
   const allocated = Number(extras.allocated ?? item.allocatedQuantity ?? item.allocated_quantity ?? 0);
-  const expected = Number(extras.expected ?? item.open_po ?? item.openPo ?? 0);
+  const expected = Number(
+    extras.expected ??
+      Number(item.open_po ?? item.openPo ?? 0) + Number(item.expected_from_jobs ?? item.expectedFromJobs ?? 0)
+  );
   const committed = Number(extras.committed ?? 0);
 
   return {
@@ -855,15 +858,18 @@ useEffect(() => {
 
       const jobAllocations = jobAllocRes.data || [];
 
-      // "Expected" quantity comes straight from each item's own open_po
-      // figure (already computed server-side) — no separate PO-items
-      // lookup needed (and /api/purchase-order-items has no GET route).
+      // "Expected" quantity combines each item's own open_po figure (buy
+      // side) with expected_from_jobs (make side) — both computed
+      // server-side, no separate PO-items/job lookup needed (and
+      // /api/purchase-order-items has no GET route).
       let expectedByItem: { [key: string]: number } = {};
       data.forEach((item: any) => {
         const code = item.itemCode ?? item.item_code;
         const openPo = Number(item.open_po ?? 0);
-        if (code && openPo > 0) {
-          expectedByItem[code] = openPo;
+        const expectedFromJobs = Number(item.expected_from_jobs ?? 0);
+        const combined = openPo + expectedFromJobs;
+        if (code && combined > 0) {
+          expectedByItem[code] = combined;
         }
       });
 

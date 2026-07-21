@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Models\PurchaseOrder;
+use App\Models\SupplierPayable;
 use App\Models\Vendor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -25,7 +27,30 @@ class VendorController extends Controller
         $query->where('status', $request->query('status'));
     }
 
-    return response()->json($query->get());
+    $vendors = $query->get();
+
+    // Purchase Orders and Supplier Payables both store the vendor as a
+    // plain name (no vendor_id foreign key), so match on vendor_name —
+    // matching the "Vendor Details" panel's own Purchase Statistics
+    // fields, which were never actually populated before this.
+    $ordersByVendor = PurchaseOrder::where('user_id', Auth::id())
+        ->where('status', '!=', 'Cancel')
+        ->get()
+        ->groupBy('vendor');
+
+    $pendingByVendor = SupplierPayable::where('user_id', Auth::id())
+        ->get()
+        ->groupBy('vendor')
+        ->map(fn ($rows) => (float) $rows->sum('balance'));
+
+    $vendors->each(function ($vendor) use ($ordersByVendor, $pendingByVendor) {
+        $orders = $ordersByVendor->get($vendor->vendor_name, collect());
+        $vendor->orders_count = $orders->count();
+        $vendor->total_purchases = (float) $orders->sum('total');
+        $vendor->pending_payments = (float) ($pendingByVendor->get($vendor->vendor_name) ?? 0);
+    });
+
+    return response()->json($vendors);
 }
 
   public function store(Request $request)

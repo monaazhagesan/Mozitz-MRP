@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use App\Models\InventoryStock;
 use App\Models\MoveTransaction;
+use App\Services\JobProductionSyncService;
 
 class JobController extends Controller
 {
@@ -367,6 +368,15 @@ if ($existingJob) {
 
             DB::commit();
 
+            // A Job to build this assembly now exists — Inventory's
+            // "Expected from Production" for that item needs to reflect it.
+            JobProductionSyncService::syncExpectedFromJobs([$job->assembly]);
+
+            // This job's components now place fresh demand on their
+            // materials — "BOM Req" for each needs to reflect it.
+            $componentItemCodes = collect($request->components ?? [])->pluck('component')->filter()->unique()->values()->all();
+            JobProductionSyncService::syncBomRequirements($componentItemCodes);
+
             return response()->json([
                 'success' => true,
                 'message' => !empty($shortages)
@@ -454,6 +464,8 @@ public function destroy($id)
     try {
 
         $job = Job::findOrFail($id);
+        $assembly = $job->assembly;
+        $componentItemCodes = $job->components()->pluck('component')->filter()->unique()->values()->all();
 
         // Delete child records first
         $job->components()->delete();
@@ -469,6 +481,9 @@ public function destroy($id)
         $job->delete();
 
         DB::commit();
+
+        JobProductionSyncService::syncExpectedFromJobs([$assembly]);
+        JobProductionSyncService::syncBomRequirements($componentItemCodes);
 
         return response()->json([
             'success' => true,
@@ -501,6 +516,7 @@ public function update(Request $request, $id)
     try {
 
         $job = Job::findOrFail($id);
+        $componentItemCodes = $job->components()->pluck('component')->filter()->unique()->values()->all();
 
         $previousStatus = $job->status;
         $newStatus = $request->status ?? $job->status;
@@ -568,6 +584,14 @@ public function update(Request $request, $id)
         }
 
         DB::commit();
+
+        // Status transitions and completed-quantity updates both change
+        // how much of this assembly is still "expected from production".
+        JobProductionSyncService::syncExpectedFromJobs([$job->assembly]);
+
+        // A status transition into/out of a terminal state changes whether
+        // this job's components still count toward "BOM Req" demand.
+        JobProductionSyncService::syncBomRequirements($componentItemCodes);
 
         return response()->json([
             'success' => true,
@@ -644,6 +668,7 @@ public function updateMoves(Request $request)
         $jobId = $request->job_id;
 
         $job = Job::findOrFail($jobId);
+        $componentItemCodes = $job->components()->pluck('component')->filter()->unique()->values()->all();
 
         $moves = $request->moves ?? [];
 
@@ -740,6 +765,15 @@ public function updateMoves(Request $request)
         }
 
         DB::commit();
+
+        // Completed qty and/or status both just changed, either of which
+        // moves the needle on how much of this assembly is still pending.
+        if ($job->assembly) {
+            JobProductionSyncService::syncExpectedFromJobs([$job->assembly]);
+        }
+
+        // A status change here can also cross into/out of a terminal state.
+        JobProductionSyncService::syncBomRequirements($componentItemCodes);
 
         return response()->json([
             'success' => true,

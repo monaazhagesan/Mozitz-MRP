@@ -305,6 +305,7 @@ Route::post('/purchase-order-shipments', [PurchaseOrderShipmentController::class
 Route::post('/purchase-order-taxes', [PurchaseOrderTaxController::class,'store']);
 
 Route::get('/purchase-orders/by-number/{po_number}', [PurchaseOrderController::class, 'showByNumber']);
+Route::get('/purchase-orders/{id}/billable-items', [PurchaseOrderController::class, 'billableItems']);
 Route::post('/purchase-orders/recalculate-status', [PurchaseOrderController::class, 'recalculateStatus']);
 
 Route::patch('/purchase_orders/{po_number}', [PurchaseOrderController::class, 'updateStatus']);
@@ -342,6 +343,7 @@ Route::put('/bills/{id}', [BillController::class, 'update']);
 Route::delete('/bills/{id}', [BillController::class, 'destroy']);
 Route::post('/bills/{id}/payments', [BillController::class, 'recordPayment']);
 Route::post('/bills/{id}/attachment', [BillController::class, 'uploadAttachment']);
+Route::post('/generate-bill-pdf', [BillController::class, 'generatePDF']);
 
 Route::get('/grn/check', [GRNController::class, 'check']);
 Route::post('/grn', [GRNController::class, 'store']);

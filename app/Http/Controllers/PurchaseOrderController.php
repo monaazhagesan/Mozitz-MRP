@@ -3,10 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Models\PurchaseOrder;
-use App\Models\PurchaseOrderLine;
 use App\Models\GRN;
 use App\Models\GRNItem;
 use App\Models\User;
+use App\Services\PurchaseOrderStatusService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB; // ✅ Add this import
 use Illuminate\Support\Facades\Auth;
@@ -20,13 +20,31 @@ class PurchaseOrderController extends Controller
         $this->middleware('web');
     }
 
-    public function index()
+    public function index(Request $request)
 {
     $userId = Auth::id();
 
-    return PurchaseOrder::with(['lines','shipments','taxes','documents'])
-        ->where('user_id', $userId)
-        ->get();
+    $query = PurchaseOrder::with(['lines','shipments','taxes','documents'])
+        ->where('user_id', $userId);
+
+    // Callers (PO view, GRN search, Inventory's open-PO lookups) already
+    // send po_number/status query params — this previously ignored all of
+    // them and returned every PO unfiltered, which is why opening one PO
+    // could silently show a different one (whichever came back first).
+    if ($request->filled('po_number')) {
+        $query->where('po_number', $request->query('po_number'));
+    }
+
+    if ($request->filled('status')) {
+        $status = $request->query('status');
+        if (is_array($status)) {
+            $query->whereIn('status', $status);
+        } else {
+            $query->where('status', $status);
+        }
+    }
+
+    return $query->get();
 }
 
     public function show($id)
@@ -39,6 +57,46 @@ class PurchaseOrderController extends Controller
 
     return response()->json($po);
 }
+
+    /**
+     * Per-line billable quantity for the "Create Vendor Bill" form: how
+     * much of each line can still be billed right now, and why (received
+     * vs ordered, and how much has already been billed).
+     */
+    public function billableItems($id)
+    {
+        $po = PurchaseOrder::with('lines')
+            ->where('user_id', Auth::id())
+            ->findOrFail($id);
+
+        $allowWithoutGrn = (bool) config('billing.allow_billing_without_grn');
+
+        $items = $po->lines->map(function ($line) use ($allowWithoutGrn) {
+            $ordered = (float) $line->quantity;
+            $received = (float) $line->received_qty;
+            $billed = (float) $line->billed_qty;
+
+            $ceiling = $allowWithoutGrn ? $ordered : $received;
+            $available = max(0, $ceiling - $billed);
+
+            return [
+                'po_line_id' => $line->id,
+                'item_code' => $line->item_code,
+                'description' => $line->description,
+                'uom' => $line->uom,
+                'unit_price' => (float) $line->unit_price,
+                'ordered_qty' => $ordered,
+                'received_qty' => $received,
+                'billed_qty' => $billed,
+                'available_qty' => $available,
+            ];
+        });
+
+        return response()->json([
+            'allow_billing_without_grn' => $allowWithoutGrn,
+            'items' => $items,
+        ]);
+    }
 
     public function store(Request $request)
 {
@@ -107,12 +165,19 @@ public function updateStatus(Request $request, $id)
         'status' => 'required|in:Approved,Cancel,Partial,Completed',
     ]);
 
-    $po = PurchaseOrder::where('user_id', Auth::id())
+    $po = PurchaseOrder::with('lines')
+            ->where('user_id', Auth::id())
             ->findOrFail($id);
 
     // Only update the status field
     $po->status = $request->status;
     $po->save();
+
+    // open_po excludes Completed/Cancel POs, so a status change here
+    // changes what counts as "open" for every item on this PO.
+    PurchaseOrderStatusService::syncOpenPoForItems(
+        $po->lines->pluck('item_code')->all()
+    );
 
     return response()->json([
         'message' => "PO status updated successfully",
@@ -143,43 +208,7 @@ public function recalculateStatus(Request $request)
         return response()->json(['message' => 'Purchase order not found'], 404);
     }
 
-    // Only Approved/Partial/Completed ever transition based on receipts —
-    // leave Awaiting Approval / Cancel alone.
-    if (!in_array($po->status, ['Approved', 'Partial', 'Completed'])) {
-        return response()->json(['po' => $po]);
-    }
-
-    $orderedByItem = PurchaseOrderLine::where('po_id', $po->id)
-        ->get()
-        ->groupBy('item_code')
-        ->map(fn ($lines) => (float) $lines->sum('quantity'));
-
-    $grnIds = GRN::where('po_number', $po->po_number)->pluck('id');
-
-    $receivedByItem = GRNItem::whereIn('grn_id', $grnIds)
-        ->get()
-        ->groupBy('item_code')
-        ->map(fn ($items) => (float) $items->sum('accepted_quantity'));
-
-    $anyReceived = false;
-    $allFullyReceived = $orderedByItem->isNotEmpty();
-
-    foreach ($orderedByItem as $itemCode => $orderedQty) {
-        $receivedQty = (float) ($receivedByItem[$itemCode] ?? 0);
-        if ($receivedQty > 0) {
-            $anyReceived = true;
-        }
-        if ($receivedQty < $orderedQty) {
-            $allFullyReceived = false;
-        }
-    }
-
-    $newStatus = $allFullyReceived ? 'Completed' : ($anyReceived ? 'Partial' : $po->status);
-
-    if ($po->status !== $newStatus) {
-        $po->status = $newStatus;
-        $po->save();
-    }
+    $po = PurchaseOrderStatusService::syncReceivedQuantities($po);
 
     return response()->json(['po' => $po]);
 }
@@ -278,9 +307,17 @@ public function generatePDF(Request $request)
 
             DB::commit();
 
+            $po->load(['lines', 'taxes', 'shipments']);
+
+            // Header edits (including a status change) can affect what
+            // counts as "open" for this PO's items.
+            PurchaseOrderStatusService::syncOpenPoForItems(
+                $po->lines->pluck('item_code')->all()
+            );
+
             return response()->json([
                 'message' => 'Purchase Order updated successfully',
-                'po'      => $po->load(['lines', 'taxes', 'shipments']),
+                'po'      => $po,
             ]);
 
         } catch (\Exception $e) {

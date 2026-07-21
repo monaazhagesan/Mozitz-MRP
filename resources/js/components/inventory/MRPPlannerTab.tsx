@@ -69,6 +69,7 @@ type MRPItem = {
   allocated: number;
   bom_req: number;
   open_po: number;
+  expected_from_jobs: number;
   safety_stock: number | null;
   reorder_point: number | null;
   lead_time_days: number | null;
@@ -113,6 +114,7 @@ const NUMERIC_FIELDS: Array<keyof MRPItem> = [
   "allocated",
   "bom_req",
   "open_po",
+  "expected_from_jobs",
   "safety_stock",
   "reorder_point",
   "lead_time_days",
@@ -149,11 +151,16 @@ function compute(item: MRPItem): ComputedRow {
   const allocated = Number(item.allocated ?? 0);
   const bomReq = Number(item.bom_req ?? 0);
   const openPo = Number(item.open_po ?? 0);
+  const expectedFromJobs = Number(item.expected_from_jobs ?? 0);
   const safety = item.safety_stock == null ? 0 : Number(item.safety_stock);
   const reorder = item.reorder_point;
 
   const available = onHand - allocated;
-  const netReq = Math.max(0, bomReq + safety - (available + openPo));
+  // BOM Req is the gross requirement from open jobs' components — it isn't
+  // net of Allocated (allocated stock is already physically on hand and
+  // already counts toward that requirement), so this compares against raw
+  // On Hand rather than Available to avoid double-counting Allocated.
+  const netReq = Math.max(0, bomReq + safety - (onHand + openPo + expectedFromJobs));
   const shortage = available;
 
   let suggestion: Suggestion = "Sufficient";
@@ -311,6 +318,7 @@ const emptyItem: Omit<MRPItem, "id"> = {
   allocated: 0,
   bom_req: 0,
   open_po: 0,
+  expected_from_jobs: 0,
   safety_stock: null,
   reorder_point: null,
   lead_time_days: null,
@@ -442,19 +450,19 @@ setAddQty,
   const onHand = Number(editing?.on_hand ?? 0);
 const allocated = Number(editing?.allocated ?? 0);
 const openPo = Number(editing?.open_po ?? 0);
+const expectedFromJobs = Number(editing?.expected_from_jobs ?? 0);
 const bomReq = Number(editing?.bom_req ?? 0);
 const safety = Number(editing?.safety_stock ?? 0);
 
 // MRP available stock
 const available = onHand - allocated;
 
-// projected stock after supply/demand
-const projectedAvailable = onHand + openPo - allocated;
-
-// MRP net requirement (same logic as table)
+// MRP net requirement (same logic as table — compares gross BOM Req
+// against raw On Hand + incoming supply, not Available, since Allocated
+// stock already counts toward that requirement)
 const netRequirement = Math.max(
   0,
-  bomReq + safety - projectedAvailable
+  bomReq + safety - (onHand + openPo + expectedFromJobs)
 );
 
   const handleSubmit = async () => {
@@ -1406,6 +1414,7 @@ const syncAllocatedFromActiveJobs = async () => {
         allocated: Number(r.allocatedQuantity ?? r.allocated_quantity ?? 0),
         bom_req: Number(r.committedQuantity ?? r.committed_quantity ?? 0),
         open_po: Number(r.open_po ?? 0),
+        expected_from_jobs: Number(r.expected_from_jobs ?? 0),
         safety_stock: Number(r.safety_stock ?? r.safetyStock ?? r.safety_stock_qty ?? 0),
         reorder_point: Number(r.reorderPoint ?? r.reorder_point ?? 0),
         lead_time_days: Number(r.leadTimeDays ?? r.lead_time_days ?? 0),
@@ -1507,6 +1516,7 @@ const openEdit = async (row: ComputedRow) => {
     allocated: row.allocated,
     bom_req: row.bom_req,
     open_po: row.open_po,
+    expected_from_jobs: row.expected_from_jobs,
     safety_stock: row.safety_stock,
     reorder_point: row.reorder_point,
     lead_time_days: row.lead_time_days,
@@ -1861,6 +1871,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     allocated: row.allocated,
     availableQuantity: row.available,
     open_po: row.open_po,
+    expected_from_jobs: row.expected_from_jobs,
     bom_req: row.bom_req,
 
     // Reorder
@@ -1903,13 +1914,13 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   const exportCsv = () => {
     const headers = [
       "Item Code","Item Name","Type","On Hand","Allocated","Available",
-      "BOM Req","Open PO","Safety","Reorder Pt","Lead Days",
+      "BOM Req","Open PO","Expected (Jobs)","Safety","Reorder Pt","Lead Days",
       "Net Req","Shortage","Suggestion","Flags",
     ];
     const rows = filtered.map((r) => [
       r.item_code, r.item_name, r.item_type ?? "",
       r.on_hand, r.allocated, r.available,
-      r.bom_req, r.open_po, r.safety_stock ?? "",
+      r.bom_req, r.open_po, r.expected_from_jobs, r.safety_stock ?? "",
       r.reorder_point ?? "", r.lead_time_days ?? "",
       r.net_requirement, r.shortage_qty, r.suggestion, r.flags.join("|"),
     ]);
@@ -1957,6 +1968,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             <TableHead className="text-right">Available</TableHead>
             <TableHead className="text-right">BOM Req</TableHead>
             <TableHead className="text-right">Open PO</TableHead>
+            <TableHead className="text-right">Expected (Jobs)</TableHead>
             <TableHead className="text-right">Safety</TableHead>
             <TableHead className="text-right">Reorder Pt</TableHead>
             <TableHead className="text-right">Lead (d)</TableHead>
@@ -1970,7 +1982,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
         <TableBody>
           {rows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={17} className="h-24 text-center text-muted-foreground">
+              <TableCell colSpan={18} className="h-24 text-center text-muted-foreground">
                 {loading ? "Loading..." : "No items"}
               </TableCell>
             </TableRow>
@@ -2011,6 +2023,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   {r.bom_req}
 </TableCell>
                 <TableCell className="text-right">{r.open_po}</TableCell>
+                <TableCell className="text-right">{r.expected_from_jobs}</TableCell>
                 <TableCell className="text-right">{r.safety_stock ?? 0}</TableCell>
                 <TableCell className="text-right">
   {r.reorder_point ?? "—"}
@@ -2170,7 +2183,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             </CardHeader>
             <CardContent className="text-sm space-y-1 font-mono bg-muted/30 rounded">
               <div>• Available = On Hand − Allocated</div>
-              <div>• Net Req = MAX(0, BOM Req + Safety − (Available + Open PO))</div>
+              <div>• Net Req = MAX(0, BOM Req + Safety − (On Hand + Open PO + Expected from Jobs))</div>
               <div>• Priority: Deficit → Below Reorder → Sufficient</div>
             </CardContent>
           </Card>
@@ -2279,6 +2292,7 @@ saving={saving}
         { label: "Available",  value: selectedItem.availableQuantity,
           color: selectedItem.availableQuantity < 0 ? "text-destructive" : "text-green-700" },
         { label: "Open PO",    value: selectedItem.open_po,        color: "text-blue-600" },
+        { label: "Expected (Jobs)", value: selectedItem.expected_from_jobs, color: "text-blue-600" },
         { label: "BOM Req",    value: selectedItem.bom_req,        color: "" },
         { label: "Net Req",    value: selectedItem.net_requirement,
           color: selectedItem.net_requirement > 0 ? "text-amber-600 font-bold" : "" },

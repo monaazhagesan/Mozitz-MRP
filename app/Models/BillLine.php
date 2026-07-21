@@ -22,6 +22,7 @@ class BillLine extends Model
         'id',
         'organization_id',
         'bill_id',
+        'po_line_id',
         'item_code',
         'description',
         'quantity',
@@ -45,5 +46,10 @@ class BillLine extends Model
     public function bill()
     {
         return $this->belongsTo(Bill::class, 'bill_id');
+    }
+
+    public function poLine()
+    {
+        return $this->belongsTo(PurchaseOrderLine::class, 'po_line_id');
     }
 }

@@ -12,6 +12,7 @@ import {
   Wallet,
   Clock,
   AlertCircle,
+  Printer,
 } from "lucide-react";
 import axios from "axios";
 import {
@@ -106,6 +107,39 @@ const Bills = () => {
   useEffect(() => {
     fetchBills();
   }, []);
+
+  const printPDF = async (bill: any) => {
+    try {
+      toast({
+        title: "Generating PDF",
+        description: "Please wait while we generate your PDF...",
+      });
+
+      const response = await axios.post("/api/generate-bill-pdf", { bill_id: bill.id });
+      const data = response.data;
+
+      const printWindow = window.open("", "_blank");
+      if (printWindow) {
+        printWindow.document.write(data.html);
+        printWindow.document.close();
+        printWindow.focus();
+        setTimeout(() => {
+          printWindow.print();
+        }, 500);
+      }
+
+      toast({
+        title: "PDF Generated",
+        description: "Your PDF is ready for printing.",
+      });
+    } catch (error: any) {
+      toast({
+        title: "Error Generating PDF",
+        description: error.response?.data?.message || error.message || "Failed to generate PDF",
+        variant: "destructive",
+      });
+    }
+  };
 
   const stats = useMemo(() => {
     const outstanding = bills.reduce((sum, b) => sum + Number(b.balance_due || 0), 0);
@@ -368,6 +402,9 @@ const Bills = () => {
                           <Button variant="ghost" size="sm" onClick={() => openView(bill)} title="View">
                             <Eye className="h-4 w-4" />
                           </Button>
+                          <Button variant="ghost" size="sm" onClick={() => printPDF(bill)} title="Print PDF">
+                            <Printer className="h-4 w-4" />
+                          </Button>
                           {bill.status === "Draft" && Number(bill.amount_paid || 0) === 0 && (
                             <Button variant="ghost" size="sm" onClick={() => handleDelete(bill)} title="Delete">
                               <Trash2 className="h-4 w-4 text-destructive" />
@@ -388,12 +425,18 @@ const Bills = () => {
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
             {selectedBill && (
               <>
-                <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2">
-                    <Receipt className="h-5 w-5 text-primary" />
-                    {selectedBill.bill_number}
-                  </DialogTitle>
-                  <DialogDescription>From Purchase Order {selectedBill.po_number || "N/A"}</DialogDescription>
+                <DialogHeader className="flex-row items-start justify-between space-y-0">
+                  <div>
+                    <DialogTitle className="flex items-center gap-2">
+                      <Receipt className="h-5 w-5 text-primary" />
+                      {selectedBill.bill_number}
+                    </DialogTitle>
+                    <DialogDescription>From Purchase Order {selectedBill.po_number || "N/A"}</DialogDescription>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => printPDF(selectedBill)}>
+                    <Printer className="h-4 w-4 mr-2" />
+                    PDF / Print
+                  </Button>
                 </DialogHeader>
 
                 <div className="space-y-6">

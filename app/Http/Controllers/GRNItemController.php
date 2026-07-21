@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\GRN;
 use App\Models\GRNItem;
+use App\Models\PurchaseOrder;
+use App\Services\PurchaseOrderStatusService;
 use Illuminate\Http\Request;
 
 class GRNItemController extends Controller
@@ -37,7 +40,21 @@ class GRNItemController extends Controller
         'rejection_reason' => 'nullable|string',
     ]);
 
-    return GRNItem::create($data);
+    $item = GRNItem::create($data);
+
+    // This codebase has no separate "approve this GRN" step — a GRN item
+    // being recorded with an accepted_quantity IS the approval event, so
+    // sync the linked PO's received_qty/status right here rather than
+    // relying on the frontend to remember to call a separate endpoint.
+    $grn = GRN::find($data['grn_id']);
+    if ($grn && $grn->po_number) {
+        $po = PurchaseOrder::where('po_number', $grn->po_number)->first();
+        if ($po) {
+            PurchaseOrderStatusService::syncReceivedQuantities($po);
+        }
+    }
+
+    return $item;
 }
 
     public function destroy($id)

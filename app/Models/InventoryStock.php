@@ -30,6 +30,7 @@ class InventoryStock extends Model
         'lead_time_days',
         'safety_stock',
         'open_po',
+        'expected_from_jobs',
         'uom',
 'qty_to_add',
 

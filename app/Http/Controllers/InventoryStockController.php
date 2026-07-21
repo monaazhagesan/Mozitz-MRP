@@ -63,6 +63,7 @@ class InventoryStockController extends Controller
             'uom' => $item->uom ?? '',
             'defaultSupplier' => $item->default_supplier ?? '-',
             'open_po' => (float) ($item->open_po ?? 0),
+            'expected_from_jobs' => (float) ($item->expected_from_jobs ?? 0),
 
             'unit_cost' => $unitCost,
             'defaultSalesPrice' => $sellingPrice,

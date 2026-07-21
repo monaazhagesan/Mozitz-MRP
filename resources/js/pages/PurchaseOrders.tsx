@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Truck, Paperclip, FileText, Receipt, Loader2 } from "lucide-react";
+import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Truck, Paperclip, FileText, Receipt } from "lucide-react";
 import axios from "axios";
 import {
   Table,
@@ -37,6 +37,7 @@ import { useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import ItemAutocompleteInput, { AutocompleteItem } from "@/components/purchase/ItemAutocompleteInput";
+import CreateBillDialog from "@/components/purchase/CreateBillDialog";
 
 interface LineItem {
   id: string;
@@ -84,8 +85,8 @@ const PurchaseOrders = () => {
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
   const [selectedPO, setSelectedPO] = useState<any>(null);
-  const [poBill, setPoBill] = useState<any>(null);
-  const [convertingToBill, setConvertingToBill] = useState(false);
+  const [poBills, setPoBills] = useState<any[]>([]);
+  const [createBillOpen, setCreateBillOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("lines");
   const [vendors, setVendors] = useState<any[]>([]);
@@ -406,15 +407,9 @@ const viewPurchaseOrder = async (poNumber: string) => {
     setSelectedPO(formattedPO);
     setViewOpen(true);
 
-    // Check whether this PO has already been converted to a Bill, so the
-    // dialog can show "View Bill" instead of offering to convert it again.
-    try {
-      const billRes = await axios.get("/api/bills", { params: { po_id: po.id } });
-      const bills = Array.isArray(billRes.data) ? billRes.data : [];
-      setPoBill(bills[0] || null);
-    } catch {
-      setPoBill(null);
-    }
+    // A PO can now have several bills against it (partial billing), so
+    // fetch all of them for the "Bills" list in the dialog.
+    fetchPoBills(po.id);
   } catch (error: any) {
     console.error("Error loading PO:", error);
     toast({
@@ -439,6 +434,28 @@ const viewPurchaseOrder = async (poNumber: string) => {
         return <Badge variant="outline">Awaiting Approval</Badge>;
       default:
         return <Badge variant="secondary">{status}</Badge>;
+    }
+  };
+
+  const approvalStatusBadge = (status: string) => {
+    switch (status) {
+      case "Approved":
+        return <Badge>Approved</Badge>;
+      case "Void":
+        return <Badge variant="destructive">Void</Badge>;
+      default:
+        return <Badge variant="outline">Draft</Badge>;
+    }
+  };
+
+  const paymentStatusBadge = (status: string) => {
+    switch (status) {
+      case "Paid":
+        return <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Paid</Badge>;
+      case "Partial":
+        return <Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Partial</Badge>;
+      default:
+        return <Badge variant="secondary">Unpaid</Badge>;
     }
   };
 
@@ -498,31 +515,12 @@ const viewPurchaseOrder = async (poNumber: string) => {
   }
 };
 
-  const convertToBill = async (po: any) => {
-    setConvertingToBill(true);
+  const fetchPoBills = async (poId: string) => {
     try {
-      const response = await axios.post("/api/bills", { po_id: po.id });
-      setPoBill(response.data);
-      toast({
-        title: "Bill Created",
-        description: `${response.data.bill_number} has been created from ${po.po_number}.`,
-      });
-    } catch (error: any) {
-      if (error.response?.status === 409) {
-        setPoBill(error.response.data.bill);
-        toast({
-          title: "Already Converted",
-          description: error.response.data.message,
-        });
-      } else {
-        toast({
-          title: "Error Converting to Bill",
-          description: error.response?.data?.message || error.message,
-          variant: "destructive",
-        });
-      }
-    } finally {
-      setConvertingToBill(false);
+      const res = await axios.get("/api/bills", { params: { po_id: poId } });
+      setPoBills(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      setPoBills([]);
     }
   };
 
@@ -2243,34 +2241,18 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         <Printer className="h-4 w-4 mr-2" />
                         PDF / Print
                       </Button>
-                      {poBill ? (
-                        <Button variant="ghost" size="sm" onClick={() => navigate("/purchase/bills")}>
+                      {canConvertToBill && (
+                        <Button variant="ghost" size="sm" onClick={() => setCreateBillOpen(true)}>
                           <Receipt className="h-4 w-4 mr-2" />
-                          View Bill ({poBill.bill_number})
+                          Create Vendor Bill
                         </Button>
-                      ) : (
-                        canConvertToBill && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={convertingToBill}
-                            onClick={() => convertToBill(selectedPO)}
-                          >
-                            {convertingToBill ? (
-                              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                            ) : (
-                              <Receipt className="h-4 w-4 mr-2" />
-                            )}
-                            Convert to Bill
-                          </Button>
-                        )
                       )}
                     </div>
                   </DialogHeader>
 
                   <div className="space-y-6">
-                    {/* Complete Your Purchase banner */}
-                    {canConvertToBill && !poBill && (
+                    {/* Complete Your Purchase banner — only before the first bill exists */}
+                    {canConvertToBill && poBills.length === 0 && (
                       <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-4">
                         <div className="flex items-center gap-3">
                           <div className="rounded-md bg-background border p-2">
@@ -2279,14 +2261,40 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                           <div>
                             <p className="text-sm font-medium">Complete Your Purchase</p>
                             <p className="text-xs text-muted-foreground">
-                              Convert this order to a Bill once the vendor invoices you, to track payment against it.
+                              Create a Bill for what's been received on this order, to track payment against it.
+                              A PO can be billed more than once as further GRNs come in.
                             </p>
                           </div>
                         </div>
-                        <Button size="sm" disabled={convertingToBill} onClick={() => convertToBill(selectedPO)}>
-                          {convertingToBill && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-                          Convert to Bill
+                        <Button size="sm" onClick={() => setCreateBillOpen(true)}>
+                          Create Vendor Bill
                         </Button>
+                      </div>
+                    )}
+
+                    {/* Bills already created against this PO */}
+                    {poBills.length > 0 && (
+                      <div className="rounded-lg border divide-y">
+                        <div className="px-4 py-2 bg-muted/30 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          Bills ({poBills.length})
+                        </div>
+                        {poBills.map((bill) => (
+                          <div
+                            key={bill.id}
+                            className="flex items-center justify-between px-4 py-2 text-sm cursor-pointer hover:bg-muted/30"
+                            onClick={() => navigate("/purchase/bills")}
+                          >
+                            <div>
+                              <span className="font-medium">{bill.bill_number}</span>
+                              <span className="text-muted-foreground"> — {bill.bill_date ? new Date(bill.bill_date).toLocaleDateString() : ""}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-muted-foreground">₹{Number(bill.total || 0).toFixed(2)}</span>
+                              {approvalStatusBadge(bill.status)}
+                              {paymentStatusBadge(bill.payment_status)}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
 
@@ -2414,6 +2422,16 @@ const handleDeletePersistedDocument = async (documentId: string) => {
             })()}
           </DialogContent>
         </Dialog>
+
+        {/* Create Vendor Bill Dialog */}
+        <CreateBillDialog
+          open={createBillOpen}
+          onOpenChange={setCreateBillOpen}
+          po={selectedPO ? { id: selectedPO.id, po_number: selectedPO.po_number } : null}
+          onCreated={() => {
+            if (selectedPO?.id) fetchPoBills(selectedPO.id);
+          }}
+        />
       </div>
     </Layout>
   );
