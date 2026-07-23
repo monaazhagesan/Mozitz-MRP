@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import axios from "axios";
 import {
   Table,
@@ -197,20 +198,44 @@ function generateItemCode(type: string, items: MRPItem[]) {
 // SMALL UI COMPONENTS
 // ─────────────────────────────────────────────
 
-function StockBar({ onHand, reorder }: { onHand: number; reorder: number | null }) {
-  if (reorder == null || reorder <= 0) {
-    return <div className="text-xs text-muted-foreground">—</div>;
-  }
-  const pct = Math.min(200, Math.max(0, (onHand / reorder) * 100));
-  const color =
-    pct < 50 ? "bg-destructive" : pct < 100 ? "bg-amber-500" : "bg-green-600";
+// Short (1-3 line) explanations shown via the ⓘ icon next to each MRP
+// column header — describes what the figure means and, where it isn't
+// self-evident, how it's derived.
+const COLUMN_INFO: Record<string, string> = {
+  "On Hand": "Physical quantity currently in the warehouse, whether or not it's reserved.",
+  Allocated: "Quantity already reserved for open Jobs' components — not free to commit elsewhere.",
+  Available: "On Hand minus Allocated. What's actually free to use right now.",
+  "BOM Req": "Total quantity of this item required by all open (non-terminal) production Jobs' BOMs.",
+  "Open PO": "Quantity still incoming from Purchase Orders that haven't been fully received yet.",
+  "Expected (Jobs)": "Quantity of this Product still expected to be completed from open production Jobs.",
+  Safety: "Buffer stock to keep on hand before a reorder is triggered.",
+  "Safety Stock": "Buffer stock to keep on hand before a reorder is triggered.",
+  "Reorder Pt": "Stock level that triggers a reorder suggestion once On Hand falls below it.",
+  "Reorder Point": "Stock level that triggers a reorder suggestion once On Hand falls below it.",
+  "Lead (d)": "Days it typically takes for a new order of this item to arrive.",
+  "Lead Time (d)": "Days it typically takes for a new order of this item to arrive.",
+  "Net Req": "Shortfall still needed to cover BOM Req, after counting On Hand, Open PO and Expected (Jobs).",
+  "Stock %": "On Hand as a percentage of the Reorder Point.",
+  Suggestion: "System's stocking recommendation: Sufficient, Below Reorder, or Deficit.",
+  Flags: "Data or stock issues detected on this item, e.g. missing lead time or over-allocation.",
+};
+
+function HeaderInfo({ text }: { text: string }) {
   return (
-    <div className="w-28">
-      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
-        <div className={`h-full ${color}`} style={{ width: `${Math.min(100, pct)}%` }} />
-      </div>
-      <div className="text-[10px] text-muted-foreground mt-0.5">{Math.round(pct)}%</div>
-    </div>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex align-middle ml-1 text-muted-foreground/70 hover:text-foreground focus:outline-none focus-visible:text-foreground"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Info className="h-3 w-3" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-[220px] text-xs leading-snug">
+        {text}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -1914,14 +1939,14 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   const exportCsv = () => {
     const headers = [
       "Item Code","Item Name","Type","On Hand","Allocated","Available",
-      "BOM Req","Open PO","Expected (Jobs)","Safety","Reorder Pt","Lead Days",
+      "BOM Req","Open PO","Expected (Jobs)","Safety","Reorder Pt",
       "Net Req","Shortage","Suggestion","Flags",
     ];
     const rows = filtered.map((r) => [
       r.item_code, r.item_name, r.item_type ?? "",
       r.on_hand, r.allocated, r.available,
       r.bom_req, r.open_po, r.expected_from_jobs, r.safety_stock ?? "",
-      r.reorder_point ?? "", r.lead_time_days ?? "",
+      r.reorder_point ?? "",
       r.net_requirement, r.shortage_qty, r.suggestion, r.flags.join("|"),
     ]);
     const csv = [headers, ...rows]
@@ -1963,26 +1988,24 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             <TableHead>Item Code</TableHead>
             <TableHead>Name</TableHead>
             <TableHead>Type</TableHead>
-            <TableHead className="text-right">On Hand</TableHead>
-            <TableHead className="text-right">Allocated</TableHead>
-            <TableHead className="text-right">Available</TableHead>
-            <TableHead className="text-right">BOM Req</TableHead>
-            <TableHead className="text-right">Open PO</TableHead>
-            <TableHead className="text-right">Expected (Jobs)</TableHead>
-            <TableHead className="text-right">Safety</TableHead>
-            <TableHead className="text-right">Reorder Pt</TableHead>
-            <TableHead className="text-right">Lead (d)</TableHead>
-            <TableHead className="text-right">Net Req</TableHead>
-            <TableHead>Stock %</TableHead>
-            <TableHead>Suggestion</TableHead>
-            <TableHead>Flags</TableHead>
+            <TableHead className="text-right">On Hand<HeaderInfo text={COLUMN_INFO["On Hand"]} /></TableHead>
+            <TableHead className="text-right">Allocated<HeaderInfo text={COLUMN_INFO["Allocated"]} /></TableHead>
+            <TableHead className="text-right">Available<HeaderInfo text={COLUMN_INFO["Available"]} /></TableHead>
+            <TableHead className="text-right">BOM Req<HeaderInfo text={COLUMN_INFO["BOM Req"]} /></TableHead>
+            <TableHead className="text-right">Open PO<HeaderInfo text={COLUMN_INFO["Open PO"]} /></TableHead>
+            <TableHead className="text-right">Expected (Jobs)<HeaderInfo text={COLUMN_INFO["Expected (Jobs)"]} /></TableHead>
+            <TableHead className="text-right">Safety<HeaderInfo text={COLUMN_INFO["Safety"]} /></TableHead>
+            <TableHead className="text-right">Reorder Pt<HeaderInfo text={COLUMN_INFO["Reorder Pt"]} /></TableHead>
+            <TableHead className="text-right">Net Req<HeaderInfo text={COLUMN_INFO["Net Req"]} /></TableHead>
+            <TableHead>Suggestion<HeaderInfo text={COLUMN_INFO["Suggestion"]} /></TableHead>
+            <TableHead>Flags<HeaderInfo text={COLUMN_INFO["Flags"]} /></TableHead>
             <TableHead className="text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={18} className="h-24 text-center text-muted-foreground">
+              <TableCell colSpan={16} className="h-24 text-center text-muted-foreground">
                 {loading ? "Loading..." : "No items"}
               </TableCell>
             </TableRow>
@@ -2029,13 +2052,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   {r.reorder_point ?? "—"}
 </TableCell>
 
-<TableCell className="text-right">
-  {r.lead_time_days ?? "—"}
-</TableCell>
                 <TableCell className={`text-right font-semibold ${r.net_requirement > 0 ? "text-amber-600" : ""}`}>
                   {r.net_requirement}
                 </TableCell>
-                <TableCell><StockBar onHand={r.on_hand} reorder={r.reorder_point} /></TableCell>
                 <TableCell><SuggestionBadge s={r.suggestion} /></TableCell>
                 <TableCell>
                   {r.flags.length === 0 ? (
@@ -2298,7 +2317,10 @@ saving={saving}
           color: selectedItem.net_requirement > 0 ? "text-amber-600 font-bold" : "" },
       ].map(({ label, value, color }) => (
         <div key={label} className="flex flex-col gap-0.5 border border-border rounded-lg px-3 py-2.5 bg-muted/20">
-          <span className="text-[11px] text-muted-foreground">{label}</span>
+          <span className="text-[11px] text-muted-foreground">
+            {label}
+            {COLUMN_INFO[label] && <HeaderInfo text={COLUMN_INFO[label]} />}
+          </span>
           <span className={`text-xl font-bold ${color}`}>{value ?? 0}</span>
         </div>
       ))}
@@ -2317,7 +2339,10 @@ saving={saving}
         { label: "Lead Time (d)",  value: selectedItem.lead_time_days ?? "Not set" },
       ].map(({ label, value }) => (
         <div key={label} className="flex flex-col gap-0.5 border border-border rounded-lg px-3 py-2.5 bg-muted/20">
-          <span className="text-[11px] text-muted-foreground">{label}</span>
+          <span className="text-[11px] text-muted-foreground">
+            {label}
+            {COLUMN_INFO[label] && <HeaderInfo text={COLUMN_INFO[label]} />}
+          </span>
           <span className="text-sm font-semibold">{value}</span>
         </div>
       ))}
@@ -2331,7 +2356,10 @@ saving={saving}
     </p>
     <div className="flex flex-wrap items-center gap-3 border border-border rounded-lg px-4 py-3 bg-muted/20">
       <div className="flex flex-col gap-0.5">
-        <span className="text-[11px] text-muted-foreground">Suggestion</span>
+        <span className="text-[11px] text-muted-foreground">
+          Suggestion
+          <HeaderInfo text={COLUMN_INFO["Suggestion"]} />
+        </span>
         <SuggestionBadge s={selectedItem.suggestion} />
       </div>
       <div className="w-px h-8 bg-border" />

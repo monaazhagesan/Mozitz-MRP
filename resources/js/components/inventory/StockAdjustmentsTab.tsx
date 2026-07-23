@@ -92,7 +92,6 @@ const StockAdjustmentsTab = () => {
   fetchInventory();
 }, []);
 
-useEffect(() => {
   const fetchData = async () => {
     try {
       console.log("📡 Fetching stock adjustments...");
@@ -161,9 +160,10 @@ useEffect(() => {
     }
   };
 
-  fetchData();
-}, []);
- 
+  useEffect(() => {
+    fetchData();
+  }, []);
+
   const saveAdjustments = (newAdjustments: StockAdjustment[]) => {
     localStorage.setItem("stock_adjustments", JSON.stringify(newAdjustments));
     setAdjustments(newAdjustments);
@@ -333,15 +333,11 @@ useEffect(() => {
       description: `${adjustmentNumber} processed successfully`,
     });
 
-    // refresh adjustments list
-    const res = await axios.get("/api/stock-adjustments");
-    setAdjustments(res.data || []);
-
-    // refresh inventory if completed
-    if (status === "completed") {
-      const inv = await axios.get("/api/inventory-stock");
-      setInventoryItems(inv.data?.items || []);
-    }
+    // Refresh adjustments (and inventory, since a completed adjustment
+    // changes on-hand quantities) — reuses the same fetch that correctly
+    // unwraps the paginated /api/stock-adjustments response, unlike the
+    // raw `res.data` this used to set directly.
+    await fetchData();
 
     handleCloseForm();
 

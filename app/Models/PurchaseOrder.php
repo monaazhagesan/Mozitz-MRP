@@ -41,6 +41,11 @@ class PurchaseOrder extends Model
         'payment_terms',
         'notes',
         'line_items_count',
+        'sent_at',
+    ];
+
+    protected $casts = [
+        'sent_at' => 'datetime',
     ];
 
     protected static function boot()

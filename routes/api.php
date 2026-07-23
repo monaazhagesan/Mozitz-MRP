@@ -202,6 +202,14 @@ Route::post('/invoices', [InvoiceController::class, 'store']);
 Route::get('/invoices/{id}', [InvoiceController::class, 'show']);
 Route::post('/invoices/{id}/payments', [InvoiceController::class, 'recordPayment']);
 Route::put('/invoices/{id}', [InvoiceController::class, 'update']);
+Route::post('/invoices/{id}/convert-to-invoice', [InvoiceController::class, 'convertToInvoice']);
+Route::post('/invoices/{id}/submit-for-approval', [InvoiceController::class, 'submitForApproval']);
+Route::post('/invoices/{id}/approve', [InvoiceController::class, 'approveInvoice']);
+Route::post('/invoices/{id}/reject', [InvoiceController::class, 'rejectInvoice']);
+Route::post('/invoices/{id}/mark-as-sent', [InvoiceController::class, 'markAsSent']);
+Route::post('/invoices/{id}/send', [InvoiceController::class, 'sendInvoice']);
+Route::post('/invoices/{id}/void', [InvoiceController::class, 'voidInvoice']);
+Route::delete('/invoices/{id}', [InvoiceController::class, 'destroy']);
 
 Route::get('/departments', [DepartmentController::class, 'index']);
 Route::get('/departments/{id}', [DepartmentController::class, 'show']);
@@ -307,6 +315,8 @@ Route::post('/purchase-order-taxes', [PurchaseOrderTaxController::class,'store']
 Route::get('/purchase-orders/by-number/{po_number}', [PurchaseOrderController::class, 'showByNumber']);
 Route::get('/purchase-orders/{id}/billable-items', [PurchaseOrderController::class, 'billableItems']);
 Route::post('/purchase-orders/recalculate-status', [PurchaseOrderController::class, 'recalculateStatus']);
+Route::post('/purchase-orders/{id}/mark-as-sent', [PurchaseOrderController::class, 'markAsSent']);
+Route::post('/purchase-orders/{id}/send', [PurchaseOrderController::class, 'sendPO']);
 
 Route::patch('/purchase_orders/{po_number}', [PurchaseOrderController::class, 'updateStatus']);
 Route::post('/generate-po-pdf', [PurchaseOrderController::class, 'generatePDF']);

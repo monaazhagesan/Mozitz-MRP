@@ -39,6 +39,13 @@ class Invoice extends Model
         'type',
         'notes',
 
+        // Approval workflow
+        'approval_status',
+        'rejection_reason',
+        'approved_by',
+        'approved_at',
+        'sent_at',
+
         'account_name',
     'bank_name',
     'account_number',
@@ -102,6 +109,8 @@ class Invoice extends Model
         'before_due_days' => 'integer',
         'overdue_reminder_days' => 'integer',
         'use_digital_signature' => 'boolean',
+        'approved_at' => 'datetime',
+        'sent_at' => 'datetime',
                 'delivery_date' => 'date',
 
         'exchange_rate' => 'decimal:4',
@@ -124,7 +133,7 @@ class Invoice extends Model
     // Auto Status Update
    public function updateStatus()
 {
-    if ($this->status === 'Draft') {
+    if ($this->status === 'Draft' || $this->status === 'Void') {
         return; // ❗ do not override
     }
 

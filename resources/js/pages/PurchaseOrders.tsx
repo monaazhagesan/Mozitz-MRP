@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Truck, Paperclip, FileText, Receipt } from "lucide-react";
+import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Truck, Paperclip, FileText, Receipt, MoreVertical, Ban, Send, Mail } from "lucide-react";
 import axios from "axios";
 import {
   Table,
@@ -13,6 +13,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -435,6 +442,21 @@ const viewPurchaseOrder = async (poNumber: string) => {
       default:
         return <Badge variant="secondary">{status}</Badge>;
     }
+  };
+
+  const getSentBadge = (po: { sent_at?: string | null }) => {
+    if (po.sent_at) {
+      return (
+        <Badge variant="outline" className="bg-blue-100 text-blue-800 border-blue-200">
+          Sent
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="outline" className="bg-gray-100 text-gray-800 border-gray-200">
+        Unsent
+      </Badge>
+    );
   };
 
   const approvalStatusBadge = (status: string) => {
@@ -998,6 +1020,68 @@ setShipmentsData(mappedShipments);
 
   // Open the dialog
   setOpen(true);
+};
+
+const handleVoidPO = async (po: any) => {
+  if (!window.confirm(`Cancel purchase order ${po.po_number}? This cannot be undone.`)) {
+    return;
+  }
+  try {
+    await axios.patch(`/api/purchase-orders/${po.id}/status`, { status: "Cancel" });
+    toast({ title: "Purchase order cancelled" });
+    fetchPurchaseOrders();
+  } catch (error: any) {
+    toast({
+      title: "Error",
+      description: error?.response?.data?.message || "Failed to cancel purchase order",
+      variant: "destructive",
+    });
+  }
+};
+
+const handleDeletePO = async (po: any) => {
+  if (!window.confirm(`Delete purchase order ${po.po_number}? This cannot be undone.`)) {
+    return;
+  }
+  try {
+    await axios.delete(`/api/purchase-orders/${po.id}`);
+    toast({ title: "Purchase order deleted" });
+    fetchPurchaseOrders();
+  } catch (error: any) {
+    toast({
+      title: "Error",
+      description: error?.response?.data?.message || "Failed to delete purchase order",
+      variant: "destructive",
+    });
+  }
+};
+
+const handleMarkAsSentPO = async (po: any) => {
+  try {
+    await axios.post(`/api/purchase-orders/${po.id}/mark-as-sent`);
+    toast({ title: "Purchase order marked as sent" });
+    fetchPurchaseOrders();
+  } catch (error: any) {
+    toast({
+      title: "Error",
+      description: error?.response?.data?.message || "Failed to mark purchase order as sent",
+      variant: "destructive",
+    });
+  }
+};
+
+const handleSendPO = async (po: any) => {
+  try {
+    await axios.post(`/api/purchase-orders/${po.id}/send`);
+    toast({ title: "Purchase order emailed to vendor" });
+    fetchPurchaseOrders();
+  } catch (error: any) {
+    toast({
+      title: "Error",
+      description: error?.response?.data?.message || "Failed to send purchase order",
+      variant: "destructive",
+    });
+  }
 };
 
 const fetchDocuments = async (poId: string) => {
@@ -2080,40 +2164,67 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         <TableCell>
                         {po.expected_date ? new Date(po.expected_date).toISOString().split('T')[0] : 'N/A'}
                       </TableCell>
-                        <TableCell>{getStatusBadge(po.status)}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {getStatusBadge(po.status)}
+                            {getSentBadge(po)}
+                          </div>
+                        </TableCell>
                         <TableCell>{po.line_items_count ?? 0}</TableCell>
                       <TableCell>
                             {po.total != null
                               ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(po.total)
                               : '₹0.00'}
-                          </TableCell>                    
+                          </TableCell>
                               <TableCell className="text-right">
-                          <div className="flex gap-2 justify-end">
-                            {["Approved", "Partial", "Completed"].includes(po.status) && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => printPDF(po.po_number)}
-                              >
-                                <Printer className="h-4 w-4 mr-1" />
-                                Print PDF
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon" title="Actions">
+                                <MoreVertical className="h-4 w-4" />
                               </Button>
-                            )}
-                            <Button 
-                              variant="ghost" 
-                              size="sm"
-                              onClick={() => viewPurchaseOrder(po.po_number)}
-                            >
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                            <Button 
-  variant="ghost" 
-  size="sm"
-  onClick={() => handleEdit(po.po_number)}
->
-  <Edit className="h-4 w-4" />
-</Button>
-                          </div>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onClick={() => viewPurchaseOrder(po.po_number)}>
+                                <Eye className="h-4 w-4 mr-2" /> View
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => handleEdit(po.po_number)}>
+                                <Edit className="h-4 w-4 mr-2" /> Edit
+                              </DropdownMenuItem>
+                              {["Approved", "Partial", "Completed"].includes(po.status) && (
+                                <DropdownMenuItem onClick={() => printPDF(po.po_number)}>
+                                  <Printer className="h-4 w-4 mr-2" /> Print PDF
+                                </DropdownMenuItem>
+                              )}
+                              {!po.sent_at && !["Awaiting Approval", "Cancel"].includes(po.status) && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem onClick={() => handleSendPO(po)}>
+                                    <Send className="h-4 w-4 mr-2" /> Send PO
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => handleMarkAsSentPO(po)}>
+                                    <Mail className="h-4 w-4 mr-2" /> Mark As Sent
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                              <DropdownMenuSeparator />
+                              {!["Completed", "Cancel"].includes(po.status) && (
+                                <DropdownMenuItem
+                                  onClick={() => handleVoidPO(po)}
+                                  className="text-amber-600 focus:text-amber-700"
+                                >
+                                  <Ban className="h-4 w-4 mr-2" /> Void
+                                </DropdownMenuItem>
+                              )}
+                              {!["Completed", "Partial"].includes(po.status) && (
+                                <DropdownMenuItem
+                                  onClick={() => handleDeletePO(po)}
+                                  className="text-red-600 focus:text-red-700"
+                                >
+                                  <Trash2 className="h-4 w-4 mr-2" /> Delete
+                                </DropdownMenuItem>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </TableCell>
                       </TableRow>
                     );

@@ -21,7 +21,6 @@ class StockAdjustmentController extends Controller
     {
         $request->validate([
             'id' => 'required|string',
-            'adjustment_number' => 'required|string',
             'adjustment_date' => 'required',
             'status' => 'required|in:draft,completed',
             'items' => 'required|array|min:1',
@@ -30,11 +29,27 @@ class StockAdjustmentController extends Controller
         DB::beginTransaction();
 
         try {
+            // Generate the adjustment number server-side rather than trusting
+            // the client's count-based "SA-0001" guess, which goes stale
+            // whenever the dialog opens before the initial list has loaded
+            // (or after a delete shifts the count) and collides with an
+            // existing adjustment_number, failing the insert below.
+            $lastNumber = StockAdjustment::where('user_id', auth()->id())
+                ->lockForUpdate()
+                ->orderByDesc('adjustment_number')
+                ->value('adjustment_number');
+
+            $nextSeq = 1;
+            if ($lastNumber && preg_match('/(\d+)$/', $lastNumber, $m)) {
+                $nextSeq = ((int) $m[1]) + 1;
+            }
+            $adjustmentNumber = 'SA-' . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+
             // ✅ 1. Create master adjustment
             $adjustment = StockAdjustment::create([
-                 'user_id' => auth()->id(), 
+                 'user_id' => auth()->id(),
                 'id' => $request->id,
-                'adjustment_number' => $request->adjustment_number,
+                'adjustment_number' => $adjustmentNumber,
                 'adjustment_date' => $request->adjustment_date,
                 'reason' => $request->reason,
                 'additional_info' => $request->additional_info,

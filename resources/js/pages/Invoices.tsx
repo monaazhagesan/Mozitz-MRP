@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Eye, Edit, Trash2, FileText, DollarSign, Download, X, ChevronDown, ChevronRight, IndianRupee, AlertCircle, CheckCircle2, Receipt, Settings, RefreshCw, Bell, Calendar, Clock } from "lucide-react";
+import { Search, Plus, Eye, Edit, Trash2, FileText, DollarSign, X, ChevronDown, ChevronRight, IndianRupee, AlertCircle, CheckCircle2, Receipt, Settings, RefreshCw, Bell, Calendar, Clock, Send, Mail, MoreVertical, Ban } from "lucide-react";
 import { useEffect } from "react";
 import { Switch } from "@/components/ui/switch";
 import axios, { AxiosResponse } from "axios";
@@ -28,6 +28,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -145,8 +152,19 @@ interface Invoice {
   total: number;
   amountPaid: number;
   payments: Payment[];
-  status: "Draft" | "Sent" | "Paid" | "Pending" | "Overdue";
+  status: "Draft" | "Sent" | "Paid" | "Pending" | "Overdue" | "Void";
   isProforma?: boolean;
+  type?: string;
+  approvalStatus?: "none" | "pending" | "approved" | "rejected";
+  rejectionReason?: string | null;
+  approvedBy?: number | null;
+  approvedAt?: string | null;
+  sentAt?: string | null;
+  formCustomerEmail?: string;
+  formContactPerson?: string;
+  formShipAddress?: string;
+  formOrderRef?: string;
+  formNotes?: string;
   currency?: string;
   exchangeRate?: number;
   exchange_rate?: number;
@@ -270,9 +288,28 @@ const currencySymbol = getSymbolFromCurrency(
     gstin?: string;
     address?: string;
     phone?: string;
+    email?: string;
+    contact_person?: string;
+    address_line1?: string;
+    address_line2?: string;
+    city?: string;
+    state?: string;
+    postal_code?: string;
+    country?: string;
+    same_as_billing?: boolean;
+    shipping_address?: string;
+    shipping_address_line1?: string;
+    shipping_address_line2?: string;
+    shipping_city?: string;
+    shipping_state?: string;
+    shipping_postal_code?: string;
+    shipping_country?: string;
+    currency?: string;
   }[]>([]);
 
   const [customerId, setCustomerId] = useState("");
+  const [isSavingInvoice, setIsSavingInvoice] = useState(false);
+  const [isSendingInvoice, setIsSendingInvoice] = useState(false);
 
   const [formIsProforma, setFormIsProforma] = useState(false);
   const [formCurrency, setFormCurrency] = useState("INR");
@@ -311,9 +348,6 @@ const currencySymbol = getSymbolFromCurrency(
   const [formDigitalSignature, setFormDigitalSignature] = useState(false);
   const [formNotes, setFormNotes] = useState("");
   const currency = useCurrency();
-  const baseCurrency = useCurrency();
-  const [exchangeRate, setExchangeRate] = useState(1);
-  const [totalInINR, setTotalInINR] = useState(0);
 
   const [customerEmail, setCustomerEmail] = useState("");
   const [contactPerson, setContactPerson] = useState("");
@@ -435,73 +469,6 @@ const currencySymbol = getSymbolFromCurrency(
     const nextSeq = (lastSeq + 1).toString().padStart(3, "0"); // "001", "002", etc.
     return `INV/${year}/${nextSeq}`;
   };
-
-  /*const [invoices, setInvoices] = useState<Invoice[]>([
-    {
-      id: "INV-001",
-      invoiceNo: "INV/2025/001",
-      invoiceDate: "2025-10-01",
-      dueDate: "2025-10-15",
-      referenceNo: "REF-001",
-      customerName: "Acme Corp",
-      customerGSTIN: "29AABCU9603R1ZN",
-      customerAddress: "123 Business St, Mumbai",
-      customerPhone: "+91 98765-43210",
-      items: [],
-      subtotal: 35000,
-      sgstTotal: 3150,
-      cgstTotal: 3150,
-      tdsTotal: 0,
-      total: 41300,
-      amountPaid: 41300,
-      payments: [
-        { id: "P1", date: "2025-10-05", amount: 41300, method: "Bank Transfer", reference: "TXN001" }
-      ],
-      status: "Paid",
-    },
-    {
-      id: "INV-002",
-      invoiceNo: "INV/2025/002",
-      invoiceDate: "2025-10-05",
-      dueDate: "2025-10-20",
-      referenceNo: "REF-002",
-      customerName: "TechStart Inc",
-      customerGSTIN: "27AABCT1332L1ZP",
-      customerAddress: "456 Tech Park, Bangalore",
-      customerPhone: "+91 98765-43211",
-      items: [],
-      subtotal: 28000,
-      sgstTotal: 2520,
-      cgstTotal: 2520,
-      tdsTotal: 0,
-      total: 33040,
-      amountPaid: 15000,
-      payments: [
-        { id: "P2", date: "2025-10-10", amount: 15000, method: "Cash", reference: "CASH001" }
-      ],
-      status: "Pending",
-    },
-    {
-      id: "INV-003",
-      invoiceNo: "INV/2025/003",
-      invoiceDate: "2025-09-25",
-      dueDate: "2025-10-10",
-      referenceNo: "REF-003",
-      customerName: "Global Retail",
-      customerGSTIN: "24AABCG5836L1Z4",
-      customerAddress: "789 Retail Ave, Delhi",
-      customerPhone: "+91 98765-43212",
-      items: [],
-      subtotal: 52000,
-      sgstTotal: 4680,
-      cgstTotal: 4680,
-      tdsTotal: 0,
-      total: 61360,
-      amountPaid: 0,
-      payments: [],
-      status: "Overdue",
-    },
-  ]); */
 
   const [recurringInvoices, setRecurringInvoices] = useState<RecurringInvoice[]>([]);
   const [recurringLoading, setRecurringLoading] = useState(false);
@@ -710,9 +677,16 @@ const currencySymbol = getSymbolFromCurrency(
         return;
       }
 
+      const base = currency.toUpperCase();
+      const target = formCurrency.toUpperCase();
+
+      // Same currency as the company base — no conversion, no API call.
+      if (base === target) {
+        setFormExchangeRate(1);
+        return;
+      }
+
       try {
-        const base = currency.toUpperCase();
-        const target = formCurrency.toUpperCase();
 
         // fxapi supports BASE/TARGET.json format
         const url = `https://fxapi.app/api/${base}/${target}.json`;
@@ -753,6 +727,10 @@ const currencySymbol = getSymbolFromCurrency(
 
 
   const calculateInvoiceStatus = (invoice: Invoice): Invoice["status"] => {
+    if (invoice.status === "Void") {
+      return "Void";
+    }
+
     const today = new Date();
     const dueDate = new Date(invoice.dueDate);
     const amountDue = invoice.total - invoice.amountPaid;
@@ -785,12 +763,226 @@ const currencySymbol = getSymbolFromCurrency(
       Paid: "bg-green-100 text-green-800 border-green-200",
       Pending: "bg-yellow-100 text-yellow-800 border-yellow-200",
       Overdue: "bg-red-100 text-red-800 border-red-200",
+      Void: "bg-slate-100 text-slate-600 border-slate-300",
     };
     return (
       <Badge variant="outline" className={colors[status]}>
         {status}
       </Badge>
     );
+  };
+
+  // Payment Status, derived purely from amounts (Unpaid/Partially Paid/
+  // Paid) — distinct from the legacy Draft/Sent/Overdue workflow status
+  // above, which stays in use only for the "Select Invoice Status" filter.
+  const getPaymentStatusBadge = (invoice: { total: number; amountPaid: number; status?: string }) => {
+    if (invoice.status === "Void") {
+      return (
+        <Badge variant="outline" className="bg-slate-200 text-slate-700 border-slate-400">
+          Void
+        </Badge>
+      );
+    }
+    const total = Number(invoice.total || 0);
+    const paid = Number(invoice.amountPaid || 0);
+    let label: string;
+    let className: string;
+    if (paid <= 0) {
+      label = "Unpaid";
+      className = "bg-gray-100 text-gray-800 border-gray-200";
+    } else if (paid < total) {
+      label = "Partially Paid";
+      className = "bg-amber-100 text-amber-800 border-amber-200";
+    } else {
+      label = "Paid";
+      className = "bg-green-100 text-green-800 border-green-200";
+    }
+    return (
+      <Badge variant="outline" className={className}>
+        {label}
+      </Badge>
+    );
+  };
+
+  const getApprovalBadge = (approvalStatus?: string) => {
+    if (!approvalStatus || approvalStatus === "none") return null;
+    const colors: Record<string, string> = {
+      pending: "bg-amber-100 text-amber-800 border-amber-200",
+      approved: "bg-green-100 text-green-800 border-green-200",
+      rejected: "bg-red-100 text-red-800 border-red-200",
+    };
+    const labels: Record<string, string> = {
+      pending: "Pending Approval",
+      approved: "Approved",
+      rejected: "Rejected",
+    };
+    return (
+      <Badge variant="outline" className={colors[approvalStatus]}>
+        {labels[approvalStatus] || approvalStatus}
+      </Badge>
+    );
+  };
+
+  const getSentBadge = (invoice: { sentAt?: string | null }) => {
+    if (invoice.sentAt) {
+      return (
+        <Badge variant="outline" className="bg-blue-100 text-blue-800 border-blue-200">
+          Sent
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="outline" className="bg-gray-100 text-gray-800 border-gray-200">
+        Unsent
+      </Badge>
+    );
+  };
+
+  // Mirrors the backend's InvoiceController::blockIfInvoiceLocked() —
+  // Paid, Void, or Approved invoices are locked for audit compliance.
+  // (Void doesn't clear approval_status, so a voided invoice that was
+  // already Approved would already be "locked" by that check alone — but
+  // an unapproved Draft/Pending invoice can be voided too, and that must
+  // lock it just the same.)
+  const isInvoiceLocked = (invoice: any) => {
+    const status = (invoice.status || "").toLowerCase();
+    return status === "paid" || status === "void" || invoice.approvalStatus === "approved";
+  };
+
+  const getInvoiceLockMessage = (invoice: any) => {
+    const status = (invoice.status || "").toLowerCase();
+    if (status === "void") {
+      return "This invoice has been voided and cannot be edited.";
+    }
+    if (status === "paid" && invoice.approvalStatus === "approved") {
+      return "This invoice is Paid and Approved and cannot be edited.";
+    }
+    if (status === "paid") {
+      return "This invoice is Paid and cannot be edited.";
+    }
+    return "This invoice is Approved and cannot be edited.";
+  };
+
+  const handleConvertToInvoice = async (invoice: Invoice) => {
+    if (!window.confirm(`Convert ${invoice.invoiceNo} to a real invoice? It will be assigned a new invoice number.`)) {
+      return;
+    }
+    try {
+      const { data } = await axios.post(`/api/invoices/${invoice.id}/convert-to-invoice`);
+      toast({
+        title: "Converted to Invoice",
+        description: `Now ${data.invoice_number}`,
+      });
+      setViewInvoice((prev) =>
+        prev && prev.id === invoice.id
+          ? { ...prev, type: "invoice", isProforma: false, invoiceNo: data.invoice_number }
+          : prev
+      );
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to convert invoice",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleSubmitForApproval = async (invoice: Invoice) => {
+    try {
+      await axios.post(`/api/invoices/${invoice.id}/submit-for-approval`);
+      toast({ title: "Submitted for approval" });
+      setViewInvoice((prev) =>
+        prev && prev.id === invoice.id ? { ...prev, approvalStatus: "pending" } : prev
+      );
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to submit for approval",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleMarkAsSent = async (invoice: Invoice) => {
+    if (isSendingInvoice) return;
+    setIsSendingInvoice(true);
+    try {
+      await axios.post(`/api/invoices/${invoice.id}/mark-as-sent`);
+      toast({ title: "Invoice marked as sent" });
+      setViewInvoice((prev) =>
+        prev && prev.id === invoice.id ? { ...prev, sentAt: new Date().toISOString() } : prev
+      );
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to mark invoice as sent",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSendingInvoice(false);
+    }
+  };
+
+  const handleSendInvoice = async (invoice: Invoice) => {
+    if (isSendingInvoice) return;
+    setIsSendingInvoice(true);
+    try {
+      await axios.post(`/api/invoices/${invoice.id}/send`);
+      toast({ title: "Invoice emailed to customer" });
+      setViewInvoice((prev) =>
+        prev && prev.id === invoice.id ? { ...prev, sentAt: new Date().toISOString() } : prev
+      );
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to send invoice",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSendingInvoice(false);
+    }
+  };
+
+  const handleVoidInvoice = async (invoice: Invoice) => {
+    if (!window.confirm(`Void invoice ${invoice.invoiceNo}? This keeps the record but marks it invalid.`)) {
+      return;
+    }
+    try {
+      await axios.post(`/api/invoices/${invoice.id}/void`);
+      toast({ title: "Invoice voided" });
+      setViewInvoice((prev) => (prev && prev.id === invoice.id ? { ...prev, status: "Void" } : prev));
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to void invoice",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleDeleteInvoice = async (invoice: Invoice) => {
+    if (!window.confirm(`Delete invoice ${invoice.invoiceNo}? This cannot be undone.`)) {
+      return;
+    }
+    try {
+      await axios.delete(`/api/invoices/${invoice.id}`);
+      toast({ title: "Invoice deleted" });
+      if (viewInvoice?.id === invoice.id) {
+        setViewInvoice(null);
+      }
+      await fetchInvoices();
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to delete invoice",
+        variant: "destructive",
+      });
+    }
   };
 
   useEffect(() => {
@@ -902,6 +1094,24 @@ const currencySymbol = getSymbolFromCurrency(
     if (!selectedInvoice || !paymentAmount || !paymentMethod) return;
 
     const amount = parseFloat(paymentAmount);
+    const amountDue = selectedInvoice.total - selectedInvoice.amountPaid;
+
+    if (!(amount > 0)) {
+      toast({
+        title: "Invalid Amount",
+        description: "Payment amount must be greater than zero.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (amount > amountDue) {
+      toast({
+        title: "Amount Exceeds Balance Due",
+        description: `Payment of ${amount.toLocaleString()} exceeds the amount due (${amountDue.toLocaleString()}).`,
+        variant: "destructive",
+      });
+      return;
+    }
 
     const paymentData: Payment = {
       id: `PAY-${Date.now()}`, // ✅ ADD THIS
@@ -972,422 +1182,6 @@ const currencySymbol = getSymbolFromCurrency(
     return invoice.status === "Draft" || invoice.amountPaid === 0;
   };
 
-  /*  const handleEditInvoice = async (invoice: any) => {
-      if (!invoice) {
-        toast({
-          title: "Error",
-          description: "No invoice selected to edit.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      setSelectedInvoice(invoice); // Set the invoice to state for editing
-
-      try {
-        // Prepare updated payload
-        const updatedInvoice: any = {
-          invoice_number: invoice.invoiceNo,
-          invoice_date: invoiceDate,
-          due_date: dueDate,
-          reference_number: referenceNumber,
-          customer_name: customerName,
-          customer_gstin: customerGSTIN,
-          customer_address: customerAddress,
-          customer_phone: customerPhone,
-          company_name: businessName,
-          company_gstin: businessGSTIN,
-          company_address: businessAddress,
-          company_phone: businessPhone,
-          company_pan: businessPAN,
-          contact_phone: contactPhone,
-          contact_email: contactEmail,
-          tax_type: invoiceTaxConfig.taxType || "None",
-          gst_type: invoiceTaxConfig.gstType || "",
-          place_of_supply: invoiceTaxConfig.placeOfSupply || "",
-          cess_percentage: invoiceTaxConfig.cessPercent || 0,
-          terms,
-          signatory,
-          items: invoiceItems,
-           isProforma: formIsProforma,
-                currency: formCurrency,
-                exchangeRate: formExchangeRate,
-          subtotal,
-          tax_amount,
-          total_amount,
-          amount_paid: invoice.amountPaid || 0,
-          sgst_total,
-          cgst_total,
-          igst_total,
-          vat_total,
-          sales_tax_total,
-          tds_total,
-          status,
-        };
-
-        const response = await axios.put(`/api/invoices/${invoice.id}`, updatedInvoice);
-
-        // Update local state
-        setInvoices(prev =>
-          prev.map(inv =>
-            inv.id === invoice.id ? { ...inv, ...response.data } : inv
-          )
-        );
-
-        toast({
-          title: "Invoice Updated",
-          description: `Invoice ${response.data.invoice_number} updated successfully.`,
-        });
-
-        setIsCreateDialogOpen(false);
-        setInvoiceItems([]);
-        setSelectedInvoice(null);
-
-      } catch (error: any) {
-        console.error("Invoice update failed:", error.response?.data || error.message);
-        toast({
-          title: "Error",
-          description: `Failed to update invoice. ${error.response?.data?.message || ""}`,
-          variant: "destructive",
-        });
-      }
-    };
-  */
-
-
-  const handleDownloadInvoice = (invoice: Invoice) => {
-    const formatDate = (dateStr: string) => {
-      const d = new Date(dateStr);
-      return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-    };
-
-    const amountDue = invoice.total - invoice.amountPaid;
-
-    const formatPrintMoney = (value: number) => {
-      return new Intl.NumberFormat(undefined, {
-        style: "currency",
-        currency, // ✅ now it's being used
-        maximumFractionDigits: 2,
-      }).format(Number(value || 0));
-    };
-
-    const numberToWords = (num: number): string => {
-      const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
-        'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
-      const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-      if (num === 0) return 'Zero';
-      const convert = (n: number): string => {
-        if (n < 20) return ones[n];
-        if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '');
-        if (n < 1000) return ones[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + convert(n % 100) : '');
-        if (n < 100000) return convert(Math.floor(n / 1000)) + ' Thousand' + (n % 1000 ? ' ' + convert(n % 1000) : '');
-        if (n < 10000000) return convert(Math.floor(n / 100000)) + ' Lakh' + (n % 100000 ? ' ' + convert(n % 100000) : '');
-        return convert(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 ? ' ' + convert(n % 10000000) : '');
-      };
-      const rupees = Math.floor(num);
-      const paise = Math.round((num - rupees) * 100);
-      let result = convert(rupees) + ' Rupees';
-      if (paise > 0) result += ' and ' + convert(paise) + ' Paise';
-      return result + ' Only';
-    };
-
-    const html = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>Invoice - ${invoice.invoiceNo}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; color: #333; padding: 0; }
-    .page { max-width: 800px; margin: 0 auto; padding: 40px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
-    .tax-invoice-label { background: #2563eb; color: white; padding: 6px 20px; font-size: 13px; font-weight: 600; letter-spacing: 1px; display: inline-block; margin-bottom: 20px; }
-    .company-name { font-size: 20px; font-weight: 700; color: #1e293b; margin-bottom: 4px; }
-    .company-details p { font-size: 11px; color: #64748b; line-height: 1.6; }
-    .billing-section { display: flex; gap: 40px; margin-bottom: 24px; background: #f8fafc; padding: 16px 20px; border-radius: 8px; }
-    .billing-box { flex: 1; }
-    .billing-box h3 { font-size: 11px; font-weight: 700; color: #2563eb; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
-    .billing-box p { font-size: 11px; line-height: 1.7; color: #475569; }
-    .billing-box .name { font-weight: 600; font-size: 13px; color: #1e293b; }
-    .invoice-meta { display: flex; gap: 0; margin-bottom: 24px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
-    .invoice-meta .meta-item { flex: 1; padding: 10px 16px; border-right: 1px solid #e2e8f0; }
-    .invoice-meta .meta-item:last-child { border-right: none; }
-    .invoice-meta .meta-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px; }
-    .invoice-meta .meta-value { font-size: 12px; font-weight: 600; color: #1e293b; margin-top: 2px; }
-    .items-section h3 { font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 8px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-    th { background: #2563eb; color: white; padding: 10px 12px; text-align: left; font-size: 11px; font-weight: 600; }
-    th:first-child { border-radius: 6px 0 0 0; }
-    th:last-child { border-radius: 0 6px 0 0; text-align: right; }
-    td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 11px; }
-    td:last-child { text-align: right; }
-    tr:nth-child(even) { background: #f8fafc; }
-    .totals-section { display: flex; justify-content: flex-end; margin-bottom: 24px; }
-    .totals-table { width: 280px; }
-    .totals-table .row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 12px; }
-    .totals-table .row.total { border-top: 2px solid #2563eb; padding-top: 10px; margin-top: 4px; font-weight: 700; font-size: 14px; color: #2563eb; }
-    .amount-words { background: #f0f9ff; padding: 10px 16px; border-radius: 6px; margin-bottom: 24px; border-left: 4px solid #2563eb; }
-    .amount-words .label { font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 600; }
-    .amount-words .value { font-size: 12px; font-weight: 600; color: #1e293b; }
-    .bank-section { background: #f8fafc; padding: 16px 20px; border-radius: 8px; margin-bottom: 24px; }
-    .bank-section h3 { font-size: 12px; font-weight: 700; color: #2563eb; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
-    .bank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
-    .bank-grid .item { display: flex; gap: 8px; font-size: 11px; }
-    .bank-grid .item .label { color: #64748b; min-width: 110px; }
-    .bank-grid .item .value { font-weight: 600; color: #1e293b; }
-    .terms-section { margin-bottom: 24px; }
-    .terms-section h3 { font-size: 12px; font-weight: 700; color: #1e293b; margin-bottom: 8px; }
-    .terms-section p { font-size: 11px; color: #64748b; line-height: 1.6; }
-    .signature-section { display: flex; justify-content: flex-end; margin-top: 40px; }
-    .signature-box { text-align: center; }
-    .signature-box .line { width: 200px; border-top: 1px solid #cbd5e1; margin-bottom: 4px; }
-    .signature-box p { font-size: 11px; color: #64748b; }
-    .signature-box .name { font-weight: 600; color: #1e293b; }
-    .footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; font-size: 10px; color: #94a3b8; }
-    @media print {
-      body { padding: 0; }
-      .page { padding: 20px; }
-    }
-  </style>
-</head>
-<body>
-  <div class="page">
-    <div class="tax-invoice-label">TAX INVOICE</div>
-
-    <div class="billing-section">
-      <div class="billing-box">
-        <h3>Billed By</h3>
-        <p class="name">${invoice.businessName}</p>
-        <p>${invoice.businessAddress || 'N/A'}</p>
-        <p>GSTIN: ${invoice.businessGSTIN || 'N/A'}</p>
-        <p>PAN: ${invoice.businessPAN || 'N/A'}</p>
-        <p>Email:${invoice.contactEmail || 'N/A'}</p>
-         <p>Phone: ${invoice.businessPhone || 'N/A'}</p>
-      </div>
-      <div class="billing-box">
-        <h3>Billed To</h3>
-        <p class="name">${invoice.customerName}</p>
-        <p>${invoice.customerAddress || 'N/A'}</p>
-        <p>GSTIN: ${invoice.customerGSTIN || 'N/A'}</p>
-        <p>Phone: ${invoice.customerPhone || 'N/A'}</p>
-      </div>
-    </div>
-
-    <div class="invoice-meta">
-      <div class="meta-item">
-        <div class="meta-label">Invoice No #</div>
-        <div class="meta-value">${invoice.invoiceNo}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Invoice Date</div>
-        <div class="meta-value">${formatDate(invoice.invoiceDate)}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Due Date</div>
-        <div class="meta-value">${formatDate(invoice.dueDate)}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Reference</div>
-        <div class="meta-value">${invoice.referenceNo || 'N/A'}</div>
-      </div>
-    </div>
-
-   <div class="items-section">
-  <h3>Items</h3>
-  <table>
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Item</th>
-        <th>Qty</th>
-        <th>Rate</th>
-        <th>Amount</th>
-
-        <!-- Conditional Tax Headers -->
-        ${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST" ? `<th>SGST</th><th>CGST</th>` : ""}
-        ${invoice.taxType === "GST (India)" && invoice.gstType === "IGST" ? `<th>IGST</th>` : ""}
-        ${invoice.taxType === "VAT" ? `<th>VAT</th>` : ""}
-        ${invoice.taxType === "Sales Tax" ? `<th>Sales Tax</th>` : ""}
-        <th>TDS</th>
-        <th>Total</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${invoice.items.length > 0 ? invoice.items.map((item, i) => `
-        <tr>
-          <td>${i + 1}</td>
-          <td>${item.description}</td>
-          <td>${item.quantity}</td>
-          <td>${formatPrintMoney(item.rate)}</td>
-         <td>${formatPrintMoney(item.quantity * item.rate)}</td>
-
-          <!-- Conditional Tax Cells -->
-${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `<td>${formatPrintMoney(item.sgst_amount)}</td>
-     <td>${formatPrintMoney(item.cgst_amount)}</td>`
-        : ""}
-${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `<td>${formatPrintMoney(item.igst_amount)}</td>`
-        : ""}
-${invoice.taxType === "VAT"
-        ? `<td>${formatPrintMoney(item.vat_amount)}</td>`
-        : ""}
-${invoice.taxType === "Sales Tax"
-        ? `<td>${formatPrintMoney(item.sales_tax_amount)}</td>`
-        : ""}
-        <td>${formatPrintMoney(item.tds_amount ?? 0)}</td>
-<td>${formatPrintMoney(item.total ?? 0)}</td>
-        </tr>
-      `).join('') : `
-        <tr>
-  <td>1</td>
-  <td>Invoice Items</td>
-  <td>-</td>
-  <td>1</td>
- <td>${formatPrintMoney(invoice.subtotal)}</td>
-<td>${formatPrintMoney(invoice.subtotal)}</td>
-
-${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `<td>${formatPrintMoney(item.sgst_amount)}</td>
-     <td>${formatPrintMoney(item.cgst_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `<td>${formatPrintMoney(item.igst_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "VAT"
-        ? `<td>${formatPrintMoney(item.vat_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "Sales Tax"
-        ? `<td>${formatPrintMoney(item.sales_tax_amount)}</td>`
-        : ""}
-
-<td>${formatPrintMoney(invoice.tds_amount)}</td>
-
-<td>${formatPrintMoney(invoice.total)}</td>
-</tr>
-      `}
-    </tbody>
-  </table>
-</div>
-
-<div class="totals-section">
-  <div class="totals-table">
-  <div class="row">
-    <span>Subtotal:</span>
-    <span>${formatPrintMoney(invoice.subtotal)}</span>
-  </div>
-
-  ${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `
-      <div class="row"><span>SGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.sgst_amount ?? 0), 0)
-        )}</span></div>
-
-      <div class="row"><span>CGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.cgst_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `
-      <div class="row"><span>IGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.igst_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "VAT"
-        ? `
-      <div class="row"><span>VAT:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.vat_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "Sales Tax"
-        ? `
-      <div class="row"><span>Sales Tax:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.sales_tax_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  <div class="row"><span>TDS:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.tds_amount ?? 0), 0)
-        )}</span></div>
-
-  <div class="row total">
-    <span>Total (INR):</span>
-    <span>${formatPrintMoney(invoice.total)}</span>
-  </div>
-</div>
-</div>
-
-    <div class="amount-words">
-      <div class="label">Total In Words</div>
-      <div class="value">${numberToWords(invoice.total)}</div>
-    </div>
-
-    <div class="bank-section">
-      <h3>Bank Details</h3>
-      <div class="bank-grid">
-       <div class="item"><span class="label">Account Name:</span><span class="value">${bankAccountName || 'N/A'}</span></div>
-
-<div class="item"><span class="label">Account Number:</span><span class="value">${bankAccountNumber || 'N/A'}</span></div>
-
-<div class="item"><span class="label">IFSC:</span><span class="value">${bankIFSC || 'N/A'}</span></div>
-
-<div class="item"><span class="label">Account Type:</span><span class="value">${bankAccountType || 'N/A'}</span></div>
-
-<div class="item"><span class="label">Bank:</span><span class="value">${bankName || 'N/A'}</span></div>
-
-<div class="item"><span class="label">Branch:</span><span class="value">${bankBranch || 'N/A'}</span></div>
-      </div>
-    </div>
-
-    <div class="terms-section">
-  <h3>Terms and Conditions</h3>
-  <p>${invoice.terms || "Please quote invoice number when remitting funds."}</p>
-</div>
-
-    <div class="signature-section">
-      <div class="signature-box">
-      <p>${invoice.signatory ? invoice.signatory : "Your Company Name"}</p>
-        <div class="line"></div>
-        <p class="name">Authorized Signatory</p>
-
-      </div>
-    </div>
-
-    <div class="footer">
-      <span>Invoice ${invoice.invoiceNo} | ${formatDate(invoice.invoiceDate)} | ${invoice.customerName}</span>
-      <span>Generated on ${new Date().toLocaleDateString('en-IN')}</span>
-    </div>
-  </div>
-</body>
-</html>`;
-
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(html);
-      printWindow.document.close();
-      printWindow.onload = () => {
-        printWindow.print();
-      };
-    }
-
-    toast({
-      title: "Invoice Generated",
-      description: `Invoice ${invoice.invoiceNo} opened for download/print.`,
-    });
-  };
-
-
 
   const handleDownloadPDF = async (invoice: Invoice) => {
     const formatDate = (dateStr: string) => {
@@ -1396,14 +1190,22 @@ ${invoice.taxType === "Sales Tax"
     };
 
     const amountDue = invoice.total - invoice.amountPaid;
+    const docCurrency = invoice.currency || currency;
 
     const formatPrintMoney = (value: number) => {
-      return new Intl.NumberFormat(undefined, {
-        style: "currency",
-        currency, // ✅ now it's being used
-        maximumFractionDigits: 2,
-      }).format(Number(value || 0));
+      return formatMoney(Number(value || 0), docCurrency);
     };
+
+    const statusColors: Record<string, { bg: string; fg: string }> = {
+      Draft: { bg: "#f1f3f4", fg: "#5f6368" },
+      Sent: { bg: "#e8f0fe", fg: "#1a56c4" },
+      Pending: { bg: "#fff4e0", fg: "#a15c00" },
+      Paid: { bg: "#e6f4ea", fg: "#1e7e34" },
+      Overdue: { bg: "#fce8e6", fg: "#c5221f" },
+    };
+    const printStatus = calculateInvoiceStatus(invoice);
+    const statusColor = statusColors[printStatus] || statusColors.Draft;
+    const isProformaDoc = invoice.type === "proforma";
 
     const numberToWords = (num: number): string => {
       const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
@@ -1430,275 +1232,494 @@ ${invoice.taxType === "Sales Tax"
 <!DOCTYPE html>
 <html>
 <head>
-  <meta charset="UTF-8">
-  <title>Invoice - ${invoice.invoiceNo}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; color: #333; padding: 0; }
-    .page { max-width: 800px; margin: 0 auto; padding: 40px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 8px; }
-    .tax-invoice-label { background: #2563eb; color: white; padding: 6px 20px; font-size: 13px; font-weight: 600; letter-spacing: 1px; display: inline-block; margin-bottom: 20px; }
-    .company-name { font-size: 20px; font-weight: 700; color: #1e293b; margin-bottom: 4px; }
-    .company-details p { font-size: 11px; color: #64748b; line-height: 1.6; }
-    .billing-section { display: flex; gap: 40px; margin-bottom: 24px; background: #f8fafc; padding: 16px 20px; border-radius: 8px; }
-    .billing-box { flex: 1; }
-    .billing-box h3 { font-size: 11px; font-weight: 700; color: #2563eb; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
-    .billing-box p { font-size: 11px; line-height: 1.7; color: #475569; }
-    .billing-box .name { font-weight: 600; font-size: 13px; color: #1e293b; }
-    .invoice-meta { display: flex; gap: 0; margin-bottom: 24px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
-    .invoice-meta .meta-item { flex: 1; padding: 10px 16px; border-right: 1px solid #e2e8f0; }
-    .invoice-meta .meta-item:last-child { border-right: none; }
-    .invoice-meta .meta-label { font-size: 10px; color: #94a3b8; text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px; }
-    .invoice-meta .meta-value { font-size: 12px; font-weight: 600; color: #1e293b; margin-top: 2px; }
-    .items-section h3 { font-size: 13px; font-weight: 700; color: #1e293b; margin-bottom: 8px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-    th { background: #2563eb; color: white; padding: 10px 12px; text-align: left; font-size: 11px; font-weight: 600; }
-    th:first-child { border-radius: 6px 0 0 0; }
-    th:last-child { border-radius: 0 6px 0 0; text-align: right; }
-    td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 11px; }
-    td:last-child { text-align: right; }
-    tr:nth-child(even) { background: #f8fafc; }
-    .totals-section { display: flex; justify-content: flex-end; margin-bottom: 24px; }
-    .totals-table { width: 280px; }
-    .totals-table .row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 12px; }
-    .totals-table .row.total { border-top: 2px solid #2563eb; padding-top: 10px; margin-top: 4px; font-weight: 700; font-size: 14px; color: #2563eb; }
-    .amount-words { background: #f0f9ff; padding: 10px 16px; border-radius: 6px; margin-bottom: 24px; border-left: 4px solid #2563eb; }
-    .amount-words .label { font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 600; }
-    .amount-words .value { font-size: 12px; font-weight: 600; color: #1e293b; }
-    .bank-section { background: #f8fafc; padding: 16px 20px; border-radius: 8px; margin-bottom: 24px; }
-    .bank-section h3 { font-size: 12px; font-weight: 700; color: #2563eb; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px; }
-    .bank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
-    .bank-grid .item { display: flex; gap: 8px; font-size: 11px; }
-    .bank-grid .item .label { color: #64748b; min-width: 110px; }
-    .bank-grid .item .value { font-weight: 600; color: #1e293b; }
-    .terms-section { margin-bottom: 24px; }
-    .terms-section h3 { font-size: 12px; font-weight: 700; color: #1e293b; margin-bottom: 8px; }
-    .terms-section p { font-size: 11px; color: #64748b; line-height: 1.6; }
-    .signature-section { display: flex; justify-content: flex-end; margin-top: 40px; }
-    .signature-box { text-align: center; }
-    .signature-box .line { width: 200px; border-top: 1px solid #cbd5e1; margin-bottom: 4px; }
-    .signature-box p { font-size: 11px; color: #64748b; }
-    .signature-box .name { font-weight: 600; color: #1e293b; }
-    .footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; font-size: 10px; color: #94a3b8; }
-    @media print {
-      body { padding: 0; }
-      .page { padding: 20px; }
+<meta charset="UTF-8">
+<title>${isProformaDoc ? 'Proforma Invoice' : 'Invoice'} - ${invoice.invoiceNo}</title>
+
+<style>
+    * {
+        box-sizing: border-box;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
-  </style>
+
+    body {
+        font-family: 'Segoe UI', Arial, sans-serif;
+        margin: 0;
+        padding: 0;
+        color: #2c333a;
+        background: #f3f4f6;
+        -webkit-font-smoothing: antialiased;
+    }
+
+    @media print {
+        .page { padding: 0; }
+        .container { box-shadow: none; border-radius: 0; width: 100%; }
+    }
+
+    .page {
+        width: 100%;
+        display: flex;
+        justify-content: center;
+        padding: 32px 0;
+    }
+
+    .container {
+        width: 760px;
+        background: #ffffff;
+        border-radius: 10px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.08), 0 8px 24px rgba(0,0,0,0.06);
+        overflow: hidden;
+    }
+
+    .accent-bar {
+        height: 6px;
+        background: linear-gradient(90deg, #16233d, #2c4a7c);
+    }
+
+    .content {
+        padding: 36px 40px 32px;
+    }
+
+    p { margin: 4px 0; font-size: 13px; line-height: 1.6; }
+
+    /* HEADER */
+    .header-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        padding-bottom: 22px;
+        margin-bottom: 26px;
+        border-bottom: 1px solid #e8eaed;
+    }
+
+    .brand-mark {
+        width: 42px;
+        height: 42px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, #16233d, #2c4a7c);
+        color: #fff;
+        font-weight: 700;
+        font-size: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 12px;
+    }
+
+    .header-row h1 {
+        margin: 0 0 4px;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        color: #16233d;
+    }
+
+    .header-row .doc-number {
+        margin: 0 0 10px;
+        font-size: 12.5px;
+        color: #6b7280;
+    }
+
+    .status-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 20px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        background: ${statusColor.bg};
+        color: ${statusColor.fg};
+    }
+
+    .company-block {
+        text-align: right;
+        font-size: 12px;
+        color: #6b7280;
+    }
+
+    .company-block .company-name {
+        font-size: 14px;
+        font-weight: 700;
+        color: #16233d;
+        margin-bottom: 4px;
+    }
+
+    /* META STRIP */
+    .meta-strip {
+        width: 100%;
+        border-collapse: collapse;
+        background: #f8f9fb;
+        border-radius: 8px;
+        margin-bottom: 24px;
+    }
+
+    .meta-strip td {
+        padding: 14px 18px;
+        font-size: 13px;
+        vertical-align: top;
+        border-right: 1px solid #e8eaed;
+    }
+
+    .meta-strip td:last-child { border-right: none; }
+
+    .meta-strip .label {
+        display: block;
+        font-size: 10px;
+        color: #9aa0a6;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        margin-bottom: 4px;
+        font-weight: 600;
+    }
+
+    .meta-strip .value {
+        font-weight: 600;
+        color: #16233d;
+    }
+
+    /* CARDS */
+    .card-row {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 12px 0;
+        margin: 0 -12px 24px;
+    }
+
+    .card-row td {
+        width: 50%;
+        vertical-align: top;
+        border: 1px solid #e8eaed;
+        border-left: 3px solid #2c4a7c;
+        border-radius: 6px;
+        padding: 16px;
+        font-size: 13px;
+    }
+
+    .card-title {
+        font-size: 10.5px;
+        font-weight: 700;
+        margin-bottom: 8px;
+        color: #9aa0a6;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+    }
+
+    .card-row .primary-name {
+        font-size: 14px;
+        font-weight: 700;
+        color: #16233d;
+        margin-bottom: 4px;
+    }
+
+    /* ITEMS TABLE */
+    .section-title {
+        font-size: 10.5px;
+        font-weight: 700;
+        margin-bottom: 10px;
+        color: #9aa0a6;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+    }
+
+    .items-table {
+        width: 100%;
+        border-collapse: collapse;
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    .items-table th {
+        background: #16233d;
+        color: #fff;
+        padding: 11px 12px;
+        text-align: left;
+        font-size: 11.5px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+    }
+
+    .items-table td {
+        border-bottom: 1px solid #eef0f2;
+        padding: 12px;
+        font-size: 12.5px;
+    }
+
+    .items-table tbody tr:last-child td { border-bottom: none; }
+
+    .items-table td.num, .items-table th.num { text-align: right; }
+
+    .items-table tbody tr:nth-child(even) { background: #fafbfc; }
+
+    /* TOTALS */
+    .totals-wrap {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 18px;
+    }
+
+    .totals-table {
+        width: 280px;
+        border-collapse: collapse;
+        background: #f8f9fb;
+        border-radius: 8px;
+        overflow: hidden;
+    }
+
+    .totals-table td {
+        padding: 9px 18px;
+        font-size: 13px;
+    }
+
+    .totals-table td:first-child { color: #6b7280; }
+    .totals-table td:last-child { text-align: right; font-weight: 600; color: #16233d; }
+
+    .totals-table .grand-total {
+        background: #16233d;
+    }
+
+    .totals-table .grand-total td {
+        color: #fff;
+        font-weight: 700;
+        font-size: 15px;
+        padding: 13px 18px;
+    }
+
+    .totals-table .grand-total td:first-child { color: #cbd5e1; font-weight: 600; }
+    .totals-table .grand-total td:last-child { color: #fff; }
+
+    /* NOTES / AMOUNT IN WORDS / BANK */
+    .notes-box {
+        margin-top: 24px;
+        padding: 14px 16px;
+        background: #f8f9fb;
+        border-radius: 6px;
+        font-size: 12.5px;
+    }
+
+    .notes-box .card-title { margin-bottom: 6px; }
+
+    .bank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-top: 4px; }
+    .bank-grid .item { display: flex; gap: 8px; font-size: 12px; }
+    .bank-grid .item .label { color: #6b7280; min-width: 110px; }
+    .bank-grid .item .value { font-weight: 600; color: #16233d; }
+
+    /* SIGNATURE */
+    .signature-row {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 48px;
+    }
+
+    .signature-row td {
+        width: 50%;
+        padding-top: 32px;
+        border-top: 1px solid #d1d5db;
+        font-size: 11.5px;
+        color: #6b7280;
+    }
+
+    .signature-row td:first-child { padding-right: 30px; }
+    .signature-row td:last-child { padding-left: 30px; }
+
+    /* FOOTER */
+    .footer {
+        margin-top: 32px;
+        padding-top: 14px;
+        border-top: 1px solid #eef0f2;
+        font-size: 11px;
+        color: #9aa0a6;
+        text-align: center;
+    }
+</style>
 </head>
+
 <body>
-  <div class="page">
-    <div class="tax-invoice-label">TAX INVOICE</div>
 
-    <div class="billing-section">
-      <div class="billing-box">
-        <h3>Billed By</h3>
-        <p class="name">${invoice.businessName}</p>
-        <p>${invoice.businessAddress || 'N/A'}</p>
-        <p>GSTIN: ${invoice.businessGSTIN || 'N/A'}</p>
-        <p>PAN: ${invoice.businessPAN || 'N/A'}</p>
-        <p>Email:${invoice.contactEmail || 'N/A'}</p>
-         <p>Phone: ${invoice.businessPhone || 'N/A'}</p>
-      </div>
-      <div class="billing-box">
-        <h3>Billed To</h3>
-        <p class="name">${invoice.customerName}</p>
-        <p>${invoice.customerAddress || 'N/A'}</p>
-        <p>GSTIN: ${invoice.customerGSTIN || 'N/A'}</p>
-        <p>Phone: ${invoice.customerPhone || 'N/A'}</p>
-      </div>
+<div class="page">
+<div class="container">
+    <div class="accent-bar"></div>
+    <div class="content">
+
+        <!-- HEADER -->
+        <div class="header-row">
+            <div>
+                <div class="brand-mark">${isProformaDoc ? 'PF' : 'INV'}</div>
+                <h1>${isProformaDoc ? 'PROFORMA INVOICE' : 'TAX INVOICE'}</h1>
+                <p class="doc-number">${isProformaDoc ? 'Proforma' : 'Invoice'} # <strong>${invoice.invoiceNo}</strong></p>
+                <span class="status-badge">${printStatus}</span>
+            </div>
+            <div class="company-block">
+                <p class="company-name">${invoice.businessName || 'N/A'}</p>
+                ${invoice.businessAddress ? `<p>${invoice.businessAddress}</p>` : ''}
+                ${invoice.contactEmail ? `<p>${invoice.contactEmail}</p>` : ''}
+                ${invoice.businessPhone ? `<p>${invoice.businessPhone}</p>` : ''}
+                ${invoice.businessGSTIN ? `<p>GSTIN: ${invoice.businessGSTIN}</p>` : ''}
+            </div>
+        </div>
+
+        <!-- META -->
+        <table class="meta-strip">
+            <tr>
+                <td>
+                    <span class="label">Invoice Date</span>
+                    <span class="value">${formatDate(invoice.invoiceDate)}</span>
+                </td>
+                <td>
+                    <span class="label">Due Date</span>
+                    <span class="value">${formatDate(invoice.dueDate)}</span>
+                </td>
+                <td>
+                    <span class="label">Reference</span>
+                    <span class="value">${invoice.referenceNo || 'N/A'}</span>
+                </td>
+                <td>
+                    <span class="label">Type</span>
+                    <span class="value">${isProformaDoc ? 'Proforma' : 'Tax Invoice'}</span>
+                </td>
+            </tr>
+        </table>
+
+        <!-- BILL TO / SHIP TO -->
+        <table class="card-row">
+            <tr>
+                <td>
+                    <div class="card-title">Bill To</div>
+                    <div class="primary-name">${invoice.customerName}</div>
+                    ${invoice.customerAddress ? `<p>${invoice.customerAddress}</p>` : ''}
+                    ${invoice.customerGSTIN ? `<p>GSTIN: ${invoice.customerGSTIN}</p>` : ''}
+                    ${invoice.customerPhone ? `<p>Phone: ${invoice.customerPhone}</p>` : ''}
+                </td>
+                <td>
+                    <div class="card-title">Ship To</div>
+                    <p>${invoice.formShipAddress || invoice.customerAddress || 'N/A'}</p>
+                </td>
+            </tr>
+        </table>
+
+        <!-- ITEMS -->
+        <div class="section-title">Items &amp; Description</div>
+
+        <table class="items-table">
+            <thead>
+                <tr>
+                    <th style="width:34%;">Description</th>
+                    <th class="num" style="width:12%;">Qty</th>
+                    <th class="num" style="width:18%;">Rate</th>
+                    <th class="num" style="width:18%;">Tax</th>
+                    <th class="num" style="width:18%;">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${invoice.items.length > 0 ? invoice.items.map((item) => {
+                  const itemTax = (invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST")
+                    ? (Number(item.sgst_amount ?? 0) + Number(item.cgst_amount ?? 0))
+                    : (invoice.taxType === "GST (India)" && invoice.gstType === "IGST")
+                    ? Number(item.igst_amount ?? 0)
+                    : invoice.taxType === "VAT"
+                    ? Number(item.vat_amount ?? 0)
+                    : invoice.taxType === "Sales Tax"
+                    ? Number(item.sales_tax_amount ?? 0)
+                    : 0;
+                  return `
+                <tr>
+                    <td>
+                        <strong>${item.description}</strong>
+                        ${item.hsn ? `<br><span style="color:#8a9099;">HSN: ${item.hsn}</span>` : ''}
+                    </td>
+                    <td class="num">${item.quantity}</td>
+                    <td class="num">${formatPrintMoney(item.rate)}</td>
+                    <td class="num">${formatPrintMoney(itemTax)}</td>
+                    <td class="num">${formatPrintMoney(item.total ?? (item.quantity * item.rate))}</td>
+                </tr>`;
+                }).join('') : `
+                <tr>
+                    <td colspan="5" style="text-align:center; color:#9aa0a6; padding:24px;">No line items</td>
+                </tr>`}
+            </tbody>
+        </table>
+
+        <div class="totals-wrap">
+            <table class="totals-table">
+                <tr>
+                    <td>Subtotal</td>
+                    <td>${formatPrintMoney(invoice.subtotal)}</td>
+                </tr>
+                ${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST" ? `
+                <tr>
+                    <td>SGST</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.sgst_amount ?? 0), 0))}</td>
+                </tr>
+                <tr>
+                    <td>CGST</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.cgst_amount ?? 0), 0))}</td>
+                </tr>` : ''}
+                ${invoice.taxType === "GST (India)" && invoice.gstType === "IGST" ? `
+                <tr>
+                    <td>IGST</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.igst_amount ?? 0), 0))}</td>
+                </tr>` : ''}
+                ${invoice.taxType === "VAT" ? `
+                <tr>
+                    <td>VAT</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.vat_amount ?? 0), 0))}</td>
+                </tr>` : ''}
+                ${invoice.taxType === "Sales Tax" ? `
+                <tr>
+                    <td>Sales Tax</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.sales_tax_amount ?? 0), 0))}</td>
+                </tr>` : ''}
+                ${invoice.items.some(i => Number(i.tds_amount ?? 0) > 0) ? `
+                <tr>
+                    <td>TDS</td>
+                    <td>${formatPrintMoney(invoice.items.reduce((t, i) => t + Number(i.tds_amount ?? 0), 0))}</td>
+                </tr>` : ''}
+                <tr class="grand-total">
+                    <td>Grand Total</td>
+                    <td>${formatPrintMoney(invoice.total)}</td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="notes-box">
+            <div class="card-title">Total In Words</div>
+            <p>${numberToWords(invoice.total)}</p>
+        </div>
+
+        <div class="notes-box">
+            <div class="card-title">Bank Details</div>
+            <div class="bank-grid">
+                <div class="item"><span class="label">Account Name:</span><span class="value">${invoice.bankAccountName || 'N/A'}</span></div>
+                <div class="item"><span class="label">Account Number:</span><span class="value">${invoice.bankAccountNumber || 'N/A'}</span></div>
+                <div class="item"><span class="label">IFSC:</span><span class="value">${invoice.bankIFSC || 'N/A'}</span></div>
+                <div class="item"><span class="label">Account Type:</span><span class="value">${invoice.bankAccountType || 'N/A'}</span></div>
+                <div class="item"><span class="label">Bank:</span><span class="value">${invoice.bankName || 'N/A'}</span></div>
+                <div class="item"><span class="label">Branch:</span><span class="value">${invoice.bankBranch || 'N/A'}</span></div>
+            </div>
+        </div>
+
+        ${invoice.terms ? `
+        <div class="notes-box">
+            <div class="card-title">Terms &amp; Conditions</div>
+            <p>${invoice.terms}</p>
+        </div>` : ''}
+
+        <!-- SIGNATURE -->
+        <table class="signature-row">
+            <tr>
+                <td>${invoice.signatory || 'Prepared By'}</td>
+                <td>Authorized Signatory</td>
+            </tr>
+        </table>
+
+        <!-- FOOTER -->
+        <div class="footer">
+            <p>Invoice ${invoice.invoiceNo} | ${formatDate(invoice.invoiceDate)} | ${invoice.customerName} — generated on ${new Date().toLocaleDateString('en-IN')}</p>
+        </div>
+
     </div>
-
-    <div class="invoice-meta">
-      <div class="meta-item">
-        <div class="meta-label">Invoice No #</div>
-        <div class="meta-value">${invoice.invoiceNo}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Invoice Date</div>
-        <div class="meta-value">${formatDate(invoice.invoiceDate)}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Due Date</div>
-        <div class="meta-value">${formatDate(invoice.dueDate)}</div>
-      </div>
-      <div class="meta-item">
-        <div class="meta-label">Reference</div>
-        <div class="meta-value">${invoice.referenceNo || 'N/A'}</div>
-      </div>
-    </div>
-
-   <div class="items-section">
-  <h3>Items</h3>
-  <table>
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Item</th>
-        <th>Qty</th>
-        <th>Rate</th>
-        <th>Amount</th>
-
-        <!-- Conditional Tax Headers -->
-        ${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST" ? `<th>SGST</th><th>CGST</th>` : ""}
-        ${invoice.taxType === "GST (India)" && invoice.gstType === "IGST" ? `<th>IGST</th>` : ""}
-        ${invoice.taxType === "VAT" ? `<th>VAT</th>` : ""}
-        ${invoice.taxType === "Sales Tax" ? `<th>Sales Tax</th>` : ""}
-        <th>TDS</th>
-        <th>Total</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${invoice.items.length > 0 ? invoice.items.map((item, i) => `
-        <tr>
-          <td>${i + 1}</td>
-          <td>${item.description}</td>
-          <td>${item.quantity}</td>
-           <td>${formatPrintMoney(item.rate)}</td>
-         <td>${formatPrintMoney(item.quantity * item.rate)}</td>
-
-          <!-- Conditional Tax Cells -->
-${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `<td>${formatPrintMoney(item.sgst_amount)}</td>
-     <td>${formatPrintMoney(item.cgst_amount)}</td>`
-        : ""}
-${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `<td>${formatPrintMoney(item.igst_amount)}</td>`
-        : ""}
-${invoice.taxType === "VAT"
-        ? `<td>${formatPrintMoney(item.vat_amount)}</td>`
-        : ""}
-${invoice.taxType === "Sales Tax"
-        ? `<td>${formatPrintMoney(item.sales_tax_amount)}</td>`
-        : ""}
-        <td>${formatPrintMoney(item.tds_amount ?? 0)}</td>
-<td>${formatPrintMoney(item.total ?? 0)}</td>
-        </tr>
-      `).join('') : `
-        <tr>
-  <td>1</td>
-  <td>Invoice Items</td>
-  <td>-</td>
-  <td>1</td>
- <td>${formatPrintMoney(invoice.subtotal)}</td>
-<td>${formatPrintMoney(invoice.subtotal)}</td>
-
-${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `<td>${formatPrintMoney(item.sgst_amount)}</td>
-     <td>${formatPrintMoney(item.cgst_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `<td>${formatPrintMoney(item.igst_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "VAT"
-        ? `<td>${formatPrintMoney(item.vat_amount)}</td>`
-        : ""}
-
-${invoice.taxType === "Sales Tax"
-        ? `<td>${formatPrintMoney(item.sales_tax_amount)}</td>`
-        : ""}
-
-<td>${formatPrintMoney(invoice.tds_amount)}</td>
-
-<td>${formatPrintMoney(invoice.total)}</td>
-</tr>
-      `}
-    </tbody>
-  </table>
+</div>
 </div>
 
-<div class="totals-section">
-  <div class="totals-table">
-     <div class="row">
-    <span>Subtotal:</span>
-    <span>${formatPrintMoney(invoice.subtotal)}</span>
-  </div>
-
-  ${invoice.taxType === "GST (India)" && invoice.gstType === "CGST_SGST"
-        ? `
-      <div class="row"><span>SGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.sgst_amount ?? 0), 0)
-        )}</span></div>
-
-      <div class="row"><span>CGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.cgst_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "GST (India)" && invoice.gstType === "IGST"
-        ? `
-      <div class="row"><span>IGST:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.igst_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "VAT"
-        ? `
-      <div class="row"><span>VAT:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.vat_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  ${invoice.taxType === "Sales Tax"
-        ? `
-      <div class="row"><span>Sales Tax:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.sales_tax_amount ?? 0), 0)
-        )}</span></div>
-    `
-        : ""}
-
-  <div class="row"><span>TDS:</span><span>${formatPrintMoney(
-          invoice.items.reduce((t, i) => t + (i.tds_amount ?? 0), 0)
-        )}</span></div>
-
-  <div class="row total">
-    <span>Total (INR):</span>
-    <span>${formatPrintMoney(invoice.total)}</span>
-  </div>
-</div>
-</div>
-
-    <div class="amount-words">
-      <div class="label">Total In Words</div>
-      <div class="value">${numberToWords(invoice.total)}</div>
-    </div>
-
-    <div class="bank-section">
-      <h3>Bank Details</h3>
-      <div class="bank-grid">
-        <div class="item"><span class="label">Account Name:</span><span class="value">${invoice.bankAccountName || 'N/A'}</span></div>
-        <div class="item"><span class="label">Account Number:</span><span class="value">${invoice.bankAccountNumber || 'N/A'}</span></div>
-        <div class="item"><span class="label">IFSC:</span><span class="value">${invoice.bankIFSC || 'N/A'}</span></div>
-        <div class="item"><span class="label">Account Type:</span><span class="value">${invoice.bankAccountType || 'N/A'}</span></div>
-        <div class="item"><span class="label">Bank:</span><span class="value">${invoice.bankName || 'N/A'}</span></div>
-        <div class="item"><span class="label">Branch:</span><span class="value">${invoice.bankBranch || 'N/A'}</span></div>
-      </div>
-    </div>
-
-    <div class="terms-section">
-  <h3>Terms and Conditions</h3>
-  <p>${invoice.terms || "Please quote invoice number when remitting funds."}</p>
-</div>
-
-    <div class="signature-section">
-      <div class="signature-box">
-      <p>${invoice.signatory ? invoice.signatory : "Your Company Name"}</p>
-        <div class="line"></div>
-        <p class="name">Authorized Signatory</p>
-
-      </div>
-    </div>
-
-    <div class="footer">
-      <span>Invoice ${invoice.invoiceNo} | ${formatDate(invoice.invoiceDate)} | ${invoice.customerName}</span>
-      <span>Generated on ${new Date().toLocaleDateString('en-IN')}</span>
-    </div>
-  </div>
 </body>
 </html>`;
 
@@ -2036,334 +2057,16 @@ ${invoice.taxType === "Sales Tax"
     setIsCreateDialogOpen(true); // finally open modal
   };
 
-  /* const handleCreateInvoice = async (status: "Draft" | "Pending" = "Pending") => {
-     // Validate that at least one item exists
-     if (invoiceItems.length === 0) {
-       toast({
-         title: "Error",
-         description: "Add at least one invoice item.",
-         variant: "destructive",
-       });
-       return;
-     }
-
-     const missingFields: string[] = [];
-
-     if (!String(customerName ?? "").trim()) missingFields.push("Customer Name");
-     if (!(customerPhone ?? "").trim()) missingFields.push("Cusomer Mobile");
-
-     if (!(customerAddress ?? "").trim()) missingFields.push("Cusomer Address");
-     if (!invoiceDate) missingFields.push("Invoice Date");
-     if (!dueDate) missingFields.push("Due Date");
-     if (!String(businessName ?? "").trim()) missingFields.push("Company Name");
-
-     if (!(businessAddress ?? "").trim()) missingFields.push("Company Address");
-     if (!(businessPhone ?? "").trim()) missingFields.push("Company Mobile");
-     if (!(contactEmail ?? "").trim()) missingFields.push("Company Email");
-     if (missingFields.length > 0) {
-       toast({
-         title: "Missing Required Fields",
-         description: `Please fill in: ${missingFields.join(", ")}`,
-         variant: "destructive",
-       });
-       return;
-     }
-
-     // Phone validation (10 digits)
-     const phone = String(customerPhone ?? "").replace(/\D/g, ""); // remove non-digits
-     if (!/^\d{10}$/.test(phone)) {
-       toast({
-         title: "Invalid Phone Number",
-         description: "Customer Phone number must be exactly 10 digits",
-         variant: "destructive",
-       });
-       return;
-     }
-
-
-     const mobile = String(businessPhone ?? "").replace(/\D/g, ""); // remove non-digits
-     if (!/^\d{10}$/.test(mobile)) {
-       toast({
-         title: "Invalid Phone Number",
-         description: "Company Phone number must be exactly 10 digits",
-         variant: "destructive",
-       });
-       return;
-     }
-
-     const mobile2 = String(contactPhone ?? "").replace(/\D/g, "");
-
-     // Only validate if user typed something
-     if (mobile2.length > 0 && !/^\d{10}$/.test(mobile2)) {
-       toast({
-         title: "Invalid Phone Number",
-         description: "Contact Phone number must be exactly 10 digits",
-         variant: "destructive",
-       });
-       return;
-     }
-
-
-
-     // Email validation
-     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-     if (contactEmail && !emailRegex.test(contactEmail)) {
-       toast({
-         title: "Invalid Email",
-         description: "Please enter a valid email address",
-         variant: "destructive",
-       });
-       return;
-     }
-
-     // Invoice & Due Date validation
-     const invoiceDt = new Date(invoiceDate);
-     const dueDt = new Date(dueDate);
-     if (isNaN(invoiceDt.getTime()) || isNaN(dueDt.getTime())) {
-       toast({
-         title: "Invalid Date",
-         description: "Invoice date or due date is invalid",
-         variant: "destructive",
-       });
-       return;
-     }
-     if (dueDt < invoiceDt) {
-       toast({
-         title: "Invalid Due Date",
-         description: "Due date cannot be before invoice date",
-         variant: "destructive",
-       });
-       return;
-     }
-
-     try {
-       // Prepare items, only including what the user entered
-       const itemsWithTotals = invoiceItems.map(item => {
-         const quantity = Number(item.quantity) || 0;
-         const unit_price = Number(item.rate) || 0;
-
-         const amount = quantity * unit_price;
-         // Initialize all tax fields
-         let cgst_percent = 0, cgst_amount = 0;
-         let sgst_percent = 0, sgst_amount = 0;
-         let igst_percent = 0, igst_amount = 0;
-         let vat_percent = 0, vat_amount = 0;
-         let sales_tax_percent = 0, sales_tax_amount = 0;
-
-         // Conditional logic based on invoiceTaxConfig
-         if (invoiceTaxConfig.taxType === "GST (India)") {
-           if (invoiceTaxConfig.gstType === "CGST_SGST") {
-             cgst_percent = 9;
-             sgst_percent = 9;
-             cgst_amount = parseFloat((amount * cgst_percent / 100).toFixed(2));
-             sgst_amount = parseFloat((amount * sgst_percent / 100).toFixed(2));
-           } else if (invoiceTaxConfig.gstType === "IGST") {
-             igst_percent = 18;
-             igst_amount = parseFloat((amount * igst_percent / 100).toFixed(2));
-           }
-         } else if (invoiceTaxConfig.taxType === "VAT") {
-           vat_percent = 12;
-           vat_amount = parseFloat((amount * vat_percent / 100).toFixed(2));
-         } else if (invoiceTaxConfig.taxType === "Sales Tax") {
-           sales_tax_percent = 10;
-           sales_tax_amount = parseFloat((amount * sales_tax_percent / 100).toFixed(2));
-         }
-         const tax_amount = sgst_amount + cgst_amount + igst_amount + vat_amount + sales_tax_amount;
-
-         const tds_amount = Number(item.tds) || 0;
-         const total = parseFloat((amount + tax_amount - tds_amount).toFixed(2));
-
-
-         return {
-
-           item_code: item.material || undefined,                // optional code, using material if available
-           item: item.description || item.material || undefined, // frontend "item_name" -> backend "item"
-           description: item.description || undefined,          // keeps description
-           hsn: item.hsn || undefined,                           // HSN/SAC code
-           material: item.material || undefined,                // material field
-           quantity: Number(item.quantity) || 0,                // numeric quantity
-           rate: Number(item.rate) || 0,                  // numeric rate/unit price
-           sgst_percent: 9,                                     // default SGST %
-           sgst_amount,            // SGST amount
-           cgst_percent: 9,                                     // default CGST %
-           cgst_amount,            // CGST amount
-           total,                      // total after taxes
-           tax_amount,             // total tax amount (SGST + CGST)
-           tds_amount,
-
-
-           igst_percent,
-           igst_amount,
-           vat_percent,
-           vat_amount,
-           sales_tax_percent,
-           sales_tax_amount,
-         };
-       });
-
-       // Compute totals
-
-       const subtotal = itemsWithTotals.reduce((sum, i) => sum + i.rate, 0);
-       const sgstTotal = itemsWithTotals.reduce((sum, i) => sum + i.sgst_amount, 0);
-       const cgstTotal = itemsWithTotals.reduce((sum, i) => sum + i.cgst_amount, 0);
-       const igstTotal = itemsWithTotals.reduce((sum, i) => sum + i.igst_amount, 0);
-       const vatTotal = itemsWithTotals.reduce((sum, i) => sum + i.vat_amount, 0);
-       const salesTaxTotal = itemsWithTotals.reduce((sum, i) => sum + i.sales_tax_amount, 0);
-
-       const totalAmount = subtotal + sgstTotal + cgstTotal + igstTotal + vatTotal + salesTaxTotal;
-       const taxAmount = itemsWithTotals.reduce((sum, i) => sum + i.sgst_amount + i.cgst_amount, 0);
-       const tdsTotal = itemsWithTotals.reduce((sum, i) => sum + i.tds_amount, 0);
-
-
-       // Prepare payload with only user-provided values
-       const newInvoice: any = {};
-
-       newInvoice.invoice_number = generateInvoiceNumber(invoices);
-
-       if (invoiceDate) newInvoice.invoice_date = invoiceDate;
-       if (dueDate) newInvoice.due_date = dueDate;
-       if (referenceNumber) newInvoice.reference_number = referenceNumber;
-       if (customerName) newInvoice.customer_name = customerName;
-       if (customerGSTIN) newInvoice.customer_gstin = customerGSTIN;
-       if (customerAddress) newInvoice.customer_address = customerAddress;
-       if (customerPhone) newInvoice.customer_phone = customerPhone;
-
-       if (businessName) newInvoice.company_name = businessName;
-       if (businessGSTIN) newInvoice.company_gstin = businessGSTIN;
-       if (businessAddress) newInvoice.company_address = businessAddress;
-       if (businessPhone) newInvoice.company_phone = businessPhone;
-       if (businessPAN) newInvoice.company_pan = businessPAN;
-
-       if (bankAccountName) newInvoice.account_name = bankAccountName;
-       if (bankAccountNumber) newInvoice.account_number = bankAccountNumber;
-       if (bankIFSC) newInvoice.ifsc_code = bankIFSC;
-       if (bankName) newInvoice.bank_name = bankName;
-       if (bankBranch) newInvoice.branch_name = bankBranch;
-       if (bankAccountType) newInvoice.account_type = bankAccountType;
-
-       if (contactPhone) newInvoice.contact_phone = contactPhone;
-       if (contactEmail) newInvoice.contact_email = contactEmail;
-
-       if (taxType) newInvoice.tax_type = taxType;
-       if (placeOfSupply) newInvoice.place_of_supply = placeOfSupply;
-       if (gstType) newInvoice.gst_type = gstType;
-       if (cessPercentage) newInvoice.cess_percentage = cessPercentage;
-
-       if (isRecurring) {
-         newInvoice.recurring = true;
-         newInvoice.frequency = recurringFrequency;
-         newInvoice.start_date = recurringStartDate;
-
-         if (recurringEndType === "occurrences") newInvoice.end_after = recurringOccurrences;
-         if (recurringEndType === "date") newInvoice.end_date = recurringEndDate;
-       }
-
-       if (sendReminders) {
-         newInvoice.reminder = true;
-         newInvoice.before_due_days = Number(reminderDaysBefore) || 0;
-         newInvoice.on_due_date = reminderOnDueDate;
-         if (reminderAfterEnabled) newInvoice.overdue_reminder_days = Number(reminderDaysAfter) || 0;
-       }
-       newInvoice.tax_type = invoiceTaxConfig.taxType || "None";
-       newInvoice.place_of_supply = invoiceTaxConfig.placeOfSupply || "";
-       newInvoice.gst_type = invoiceTaxConfig.gstType || "";
-       newInvoice.cess_percentage = invoiceTaxConfig.cessPercent || 0;
-
-       newInvoice.terms = terms;
-       newInvoice.signatory = signatory;
-       newInvoice.items = itemsWithTotals;
-       newInvoice.subtotal = subtotal;
-       newInvoice.tax_amount = taxAmount;
-       newInvoice.total_amount = totalAmount;
-       newInvoice.amount_paid = 0;
-       newInvoice.payments = [];
-       newInvoice.status = status;
-
-
-       newInvoice.sgst_total = sgstTotal;
-       newInvoice.cgst_total = cgstTotal;
-       newInvoice.igst_total = igstTotal;
-       newInvoice.vat_total = vatTotal;           // ✅ ADD THIS
-       newInvoice.sales_tax_total = salesTaxTotal; // ✅ ADD THIS
-       newInvoice.tds_total = tdsTotal;
-
-       console.log("Payload being sent:", JSON.stringify(newInvoice, null, 2));
-
-       const response = await axios.post("/api/invoices", newInvoice);
-
-       // Update local state
-       setInvoices(prev => [
-         ...prev,
-         {
-           ...response.data,
-           invoiceNo: response.data.invoice_number,
-           invoiceDate: response.data.invoice_date,
-           dueDate: response.data.due_date,
-           referenceNo: response.data.reference_number,
-           customerName: response.data.customer_name,
-           customerGSTIN: response.data.customer_gstin,
-           customerAddress: response.data.customer_address,
-           customerPhone: response.data.customer_phone,
-           businessName: response.data.company_name,
-           businessGSTIN: response.data.company_gstin,
-           businessAddress: response.data.company_address,
-           businessPhone: response.data.company_phone,
-           businessPAN: response.data.company_pan,
-           contactPhone: response.data.contact_phone,
-           contactEmail: response.data.contact_email,
-           terms: response.data.terms,
-           signatory: response.data.signatory,
-           sgstTotal: response.data.tax_amount / 2,
-           cgstTotal: response.data.tax_amount / 2,
-           igstTotal: parseFloat(response.data.igst_total || 0),
-           vatTotal: parseFloat(response.data.vat_total || 0),
-           salesTaxTotal: parseFloat(response.data.sales_tax_total || 0),
-           total: response.data.total_amount,
-           amountPaid: response.data.amount_paid,
-           bankAccountName: response.data.account_name,
-           bankAccountNumber: response.data.account_number,
-           bankIFSC: response.data.ifsc_code,
-           bankName: response.data.bank_name,
-           bankBranch: response.data.branch_name,
-           bankAccountType: response.data.account_type,
-           items: response.data.items || [],
-           payments: response.data.payments || [],
-           taxType: response.data.tax_type,
-           placeOfSupply: response.data.place_of_supply,
-           gstType: response.data.gst_type,
-           cessPercentage: response.data.cess_percentage,
-           frequency: response.data.frequency,
-           startDate: response.data.start_date,
-           endAfter: response.data.end_after,
-           endDate: response.data.end_date,
-           beforeDueDays: response.data.before_due_days,
-           overdueReminderDays: response.data.overdue_reminder_days,
-           reminderOnDueDate: response.data.on_due_date,
-           tdsTotal: parseFloat(response.data.tds_total || 0),
-         },
-       ]);
-
-       toast({
-         title: "Invoice Created",
-         description: `Invoice ${response.data.invoice_number} created successfully.`,
-       });
-
-       // Reset form
-       setIsCreateDialogOpen(false);
-       setInvoiceItems([]);
-     } catch (error: any) {
-       console.error("Invoice creation failed:", error.response?.data || error.message);
-       toast({
-         title: "Error",
-         description: `Failed to create invoice. ${error.response?.data?.message || ""}`,
-         variant: "destructive",
-       });
-     }
-   };  */
-
   const handleSaveInvoice = async (
     status: "Draft" | "Pending" = "Pending"
   ) => {
+    // Guards against a double-click (or a slow request the user retries by
+    // clicking again) firing this twice — each call used to succeed
+    // independently and create two separate real invoices with identical
+    // data, since the server assigns each its own valid, unique number.
+    if (isSavingInvoice) return;
+    setIsSavingInvoice(true);
+
     const getErrorMessage = (error: any): string => {
       if (error.response) {
         const data = error.response.data;
@@ -2527,10 +2230,12 @@ ${invoice.taxType === "Sales Tax"
         freight +
         otherCharges;
 
-      const exchange = Number(exchangeRate) || 1;
-
-      const totalAmount =
-        currency === "INR" ? baseTotal : baseTotal * exchange;
+      // Line items are entered in formCurrency's context (a USD customer's
+      // "Unit Price" is understood as $, not ₹), so baseTotal already IS
+      // the invoice's own-currency total — no conversion belongs here.
+      // exchange_rate is saved separately purely so a base-currency
+      // equivalent can be derived later (e.g. for reporting).
+      const totalAmount = baseTotal;
 
       // ========================
       // 4️⃣ INVOICE NUMBER
@@ -2627,8 +2332,6 @@ ${invoice.taxType === "Sales Tax"
         type: formIsProforma ? "proforma" : "invoice",
       };
 
-      console.log("🚀 FINAL PAYLOAD:", payload);
-
       // ========================
       // 6️⃣ API CALL
       // ========================
@@ -2676,12 +2379,23 @@ ${invoice.taxType === "Sales Tax"
         description: getErrorMessage(error),
         variant: "destructive",
       });
+    } finally {
+      setIsSavingInvoice(false);
     }
   };
 
   useEffect(() => {
     fetchInvoices();
   }, []);
+
+  // Customer records store address as separate parts (address_line1/2,
+  // city, state, postal_code, country) rather than one combined string —
+  // `billing_address`/`shipping_address` are legacy fields that are null on
+  // every real customer, which is why the Bill To/Ship To fields silently
+  // stayed empty on customer select. Assemble a display string from the
+  // parts that actually hold data.
+  const buildAddressFromParts = (...parts: Array<string | null | undefined>) =>
+    parts.filter((p) => p && p.trim()).join(", ");
 
   const handleCustomerChange = (id) => {
     console.log("👉 Selected Customer ID:", id);
@@ -2707,8 +2421,35 @@ ${invoice.taxType === "Sales Tax"
       setFormCustomerAddress(
         customer.billing_address ||
         customer.address ||
-        ""
+        buildAddressFromParts(
+          customer.address_line1,
+          customer.address_line2,
+          customer.city,
+          customer.state,
+          customer.postal_code,
+          customer.country
+        )
       );
+
+      // Ship To stays blank when the customer's own records say it's the
+      // same as billing (matches the field's "leave blank if same as
+      // billing" placeholder) — only populate it when there's a genuinely
+      // distinct shipping address on file.
+      if (!customer.same_as_billing) {
+        setFormShipAddress(
+          customer.shipping_address ||
+          buildAddressFromParts(
+            customer.shipping_address_line1,
+            customer.shipping_address_line2,
+            customer.shipping_city,
+            customer.shipping_state,
+            customer.shipping_postal_code,
+            customer.shipping_country
+          )
+        );
+      } else {
+        setFormShipAddress("");
+      }
 
       setFormCustomerPhone(
         customer.mobile ||
@@ -2718,6 +2459,12 @@ ${invoice.taxType === "Sales Tax"
 
       setFormCustomerEmail(customer.email || "");
       setFormContactPerson(customer.contact_person || "");
+
+      // Invoice currency follows the customer's own default currency
+      // (Customer Master) — falls back to the company's base currency if
+      // the customer has none set. The exchange-rate effect below reacts
+      // to this automatically; no manual currency/rate entry needed.
+      setFormCurrency(customer.currency || currency);
     }
   };
 
@@ -2787,6 +2534,7 @@ ${invoice.taxType === "Sales Tax"
         formContactPerson: inv.contact_person || "",
         formShipAddress: inv.delivery_address || "",
         formDeliveryDate: inv.delivery_date || "",
+        currency: inv.currency || "INR",
         formCurrency: inv.currency || "INR",
         formExchangeRate: inv.exchange_rate || 1,
 
@@ -2794,6 +2542,11 @@ ${invoice.taxType === "Sales Tax"
         type: inv.type || null,
         isProforma: inv.type === "proforma" || inv.is_proforma === true,
         formIsProforma: inv.type === "proforma",
+        approvalStatus: inv.approval_status || "none",
+        rejectionReason: inv.rejection_reason || null,
+        approvedBy: inv.approved_by || null,
+        approvedAt: inv.approved_at || null,
+        sentAt: inv.sent_at || null,
         payments: (inv.payments || []).map((p: any) => ({
           id: p.id,
           amount: parseFloat(p.amount),
@@ -2874,9 +2627,14 @@ ${invoice.taxType === "Sales Tax"
                           <Label>Invoice No*</Label>
                           <Input
                             placeholder="INV/2025/001"
-                            value={invoiceNumber}
+                            value={selectedInvoice ? invoiceNumber : `${invoiceNumber} (provisional)`}
                             readOnly
                           />
+                          {!selectedInvoice && (
+                            <p className="text-[11px] text-muted-foreground">
+                              Assigned by the server when you save — this is just a preview.
+                            </p>
+                          )}
                         </div>
                         <div className="space-y-2">
                           <Label>Invoice Date</Label>
@@ -2894,34 +2652,28 @@ ${invoice.taxType === "Sales Tax"
                           />                        </div>
                         <div className="space-y-2">
                           <Label>Currency</Label>
-                          <Select
-                            value={formCurrency}
-                            onValueChange={(v) => {
-                              setFormCurrency(v);
-                            }}
-                          >
-                            <SelectTrigger><SelectValue /></SelectTrigger>
-                            <SelectContent className="max-h-80">
-                              {Object.entries(currencyData).map(([code, data]) => (
-                                <SelectItem key={code} value={code}>
-                                  {code} - {data.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                          <Input
+                            readOnly
+                            value={
+                              formCurrency
+                                ? `${formCurrency} - ${currencyData[formCurrency]?.name ?? ""}`
+                                : "Select a customer first"
+                            }
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Set automatically from the customer's default currency.
+                          </p>
                         </div>
                         <div className="space-y-2">
-                          <Label>
-                            Exchange Rate (1 {currency} = ? {formCurrency})
-                          </Label>
+                          <Label>Applied Exchange Rate</Label>
                           <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={formExchangeRate}
-                            onChange={(e) => setFormExchangeRate(parseFloat(e.target.value) || 0)}
-                            disabled={formCurrency}
+                            readOnly
                             className="font-mono"
+                            value={
+                              formCurrency && formCurrency !== currency
+                                ? `1 ${currency} = ${Number(formExchangeRate).toFixed(4)} ${formCurrency}`
+                                : `1 ${currency} = 1.0000 ${currency}`
+                            }
                           />
                         </div>
                         <div className="space-y-2">
@@ -3094,7 +2846,7 @@ ${invoice.taxType === "Sales Tax"
                                   onChange={(e) => updateInvoiceItem(item.id, { discount: parseFloat(e.target.value) || 0 })}
                                 />
                                 <div className="text-right font-mono text-sm font-semibold">
-                                  <Money value={(calcLineAmount(item))} />
+                                  {formatMoney(calcLineAmount(item), formCurrency)}
                                 </div>
                                 <Button
                                   variant="ghost"
@@ -3182,11 +2934,11 @@ ${invoice.taxType === "Sales Tax"
                             <>
                               <div className="flex justify-between">
                                 <span className="text-muted-foreground">CGST ({(effectiveTaxRate / 2).toFixed(2)}%)</span>
-                                <span className="font-mono"><Money value={Math.round((formTaxAmount / 2) * 100) / 100} /></span>
+                                <span className="font-mono">{formatMoney(Math.round((formTaxAmount / 2) * 100) / 100, formCurrency)}</span>
                               </div>
                               <div className="flex justify-between">
                                 <span className="text-muted-foreground">SGST ({(effectiveTaxRate / 2).toFixed(2)}%)</span>
-                                <span className="font-mono"><Money value={(formTaxAmount / 2)} /></span>
+                                <span className="font-mono">{formatMoney(formTaxAmount / 2, formCurrency)}</span>
                               </div>
                             </>
                           ) : formTaxScheme === "none" ? (
@@ -3291,29 +3043,29 @@ ${invoice.taxType === "Sales Tax"
                           <div className="space-y-1.5">
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Subtotal</span>
-                              <span className="font-mono"><Money value={(formSubtotal)} /></span>
+                              <span className="font-mono">{formatMoney(formSubtotal, formCurrency)}</span>
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Freight</span>
-                              <span className="font-mono"><Money value={(Number(formFreight) || 0)} /></span>
+                              <span className="font-mono">{formatMoney(Number(formFreight) || 0, formCurrency)}</span>
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">Other</span>
-                              <span className="font-mono"><Money value={(Number(formOtherCharges) || 0)} /></span>
+                              <span className="font-mono">{formatMoney(Number(formOtherCharges) || 0, formCurrency)}</span>
                             </div>
                             <div className="flex justify-between">
                               <span className="text-muted-foreground">
                                 Tax ({effectiveTaxRate}%)
                               </span>
-                              <span className="font-mono"><Money value={(formTaxAmount)} /></span>
+                              <span className="font-mono">{formatMoney(formTaxAmount, formCurrency)}</span>
                             </div>
                             <div className="border-t mt-2 pt-2 flex justify-between text-base font-bold">
                               <span>Total</span>
-                              <span className="font-mono"><Money value={(formGrandTotal)} /></span>
+                              <span className="font-mono">{formatMoney(formGrandTotal, formCurrency)}</span>
                             </div>
-                            {formCurrency && (
+                            {formCurrency && formCurrency !== currency && (
                               <div className="text-xs text-muted-foreground text-right">
-                                ≈ {currencySym} {(formGrandTotal * (Number(formExchangeRate) || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                ≈ {formatMoney(formGrandTotal / (Number(formExchangeRate) || 1), currency)}
                               </div>
                             )}
                           </div>
@@ -3321,38 +3073,6 @@ ${invoice.taxType === "Sales Tax"
                       </CardContent>
                     </Card>
 
-                    <Card>
-                      <CardHeader className="p-4">
-                        <CardTitle className="text-base">💱 Currency</CardTitle>
-                      </CardHeader>
-                      <CardContent className="p-4 pt-0 text-sm space-y-1.5">
-                        <div className="flex justify-between border-b pb-1">
-                          <span className="text-muted-foreground">Currency</span>
-                          <span className="font-mono font-semibold">
-                            {formCurrency} {currencySym}
-                          </span>
-                        </div>
-
-                        <div className="flex justify-between border-b pb-1">
-                          <span className="text-muted-foreground">Exchange Rate</span>
-                          <span className="font-mono">
-                            1 {formCurrency} = {currencySym} {Number(formExchangeRate).toFixed(2)}
-                          </span>
-                        </div>
-
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground"> Total in {formCurrency}</span>
-                          <span className="font-mono font-semibold">
-                            {currencySym} {(
-                              formGrandTotal * (Number(formExchangeRate) || 0)
-                            ).toLocaleString("en-IN", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </span>
-                        </div>
-                      </CardContent>
-                    </Card>
                   </div>
                 </div>
 
@@ -3514,9 +3234,11 @@ ${invoice.taxType === "Sales Tax"
                   <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
                     Cancel
                   </Button>
-                  <Button variant="secondary" onClick={() => handleSaveInvoice("Draft")}>Save as Draft</Button>
-                  <Button onClick={() => handleSaveInvoice("Pending")}>
-                    Save & Continue
+                  <Button variant="secondary" disabled={isSavingInvoice} onClick={() => handleSaveInvoice("Draft")}>
+                    {isSavingInvoice ? "Saving..." : "Save as Draft"}
+                  </Button>
+                  <Button disabled={isSavingInvoice} onClick={() => handleSaveInvoice("Pending")}>
+                    {isSavingInvoice ? "Saving..." : "Save & Continue"}
                   </Button>
                 </div>
               </div>
@@ -3772,117 +3494,105 @@ ${invoice.taxType === "Sales Tax"
                     {filteredInvoices.map((invoice) => {
                       const currentStatus = calculateInvoiceStatus(invoice);
                       const amountDue = invoice.total - invoice.amountPaid;
+                      // Each invoice's total/paid/due are already stored in
+                      // that invoice's own currency (not the base currency),
+                      // so they render as-is — no further conversion, and
+                      // the symbol must come from this row's own currency,
+                      // not whatever currency the Create dialog last had
+                      // open (that was the actual bug: every row rendering
+                      // with the dialog's leftover `formCurrency`/`currencySym`).
+                      const rowSym = getSymbolFromCurrency(invoice.currency || currency) || currency;
+                      const fmt = (n: number) =>
+                        rowSym + Number(n ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                       return (
                         <TableRow key={invoice.id}>
-                          <TableCell className="font-medium">{invoice.invoiceNo}</TableCell>
+                          <TableCell className="font-medium">
+                            <button
+                              type="button"
+                              className="text-primary hover:underline"
+                              onClick={() => handleViewInvoice(invoice)}
+                            >
+                              {invoice.invoiceNo}
+                            </button>
+                          </TableCell>
                           <TableCell>{invoice.customerName}</TableCell>
                           <TableCell>{(invoice.invoiceDate ?? "").split("T")[0]}</TableCell>
                           <TableCell>{(invoice.dueDate ?? "").split("T")[0]}</TableCell>
-                          <TableCell className="font-semibold">
-                            {invoice.currency !== currency ? (
-                              <>
-                                {currencySym}
-                                {(Number(invoice.total ?? 0) * (invoice.formExchangeRate || 1)).toLocaleString("en-US", {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
-                              </>
-                            ) : (
-                              <>
-                                ₹{(invoice.total ?? 0).toLocaleString("en-IN")}
-                              </>
-                            )}
-                          </TableCell>
-
-                          <TableCell className="text-green-600">
-                            {formCurrency !== currency ? (
-                              <>
-                                {currencySym}
-                                {((invoice.amountPaid ?? 0) * (invoice.formExchangeRate || 1)).toLocaleString("en-US", {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
-                              </>
-                            ) : (
-                              <>₹{(invoice.amountPaid ?? 0).toLocaleString("en-IN")}</>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-red-600">
-                            {formCurrency !== currency ? (
-                              <>
-                                {currencySym}
-                                {(((invoice.total ?? 0) - (invoice.amountPaid ?? 0)) * (invoice.formExchangeRate || 1)).toLocaleString("en-US", {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
-                              </>
-                            ) : (
-                              <>
-                                ₹{((invoice.total ?? 0) - (invoice.amountPaid ?? 0)).toLocaleString("en-IN")}
-                              </>
-                            )}
-                          </TableCell>
-                          <TableCell>{getStatusBadge(currentStatus)}</TableCell>
+                          <TableCell className="font-semibold">{fmt(invoice.total)}</TableCell>
+                          <TableCell className="text-green-600">{fmt(invoice.amountPaid)}</TableCell>
+                          <TableCell className="text-red-600">{fmt(amountDue)}</TableCell>
                           <TableCell>
-                            <div className="flex gap-1">
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleViewInvoice(invoice)}
-                                title="View"
-                              >
-                                <Eye className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => {
-                                  const status = (invoice.status || "").toLowerCase();
-
-                                  if (status === "partially paid" || status === "paid") {
-                                    toast({
-                                      title: "Cannot Edit Invoice",
-                                      description: "This invoice is partially or fully paid and cannot be edited.",
-                                      variant: "destructive",
-                                    });
-                                    return;
-                                  }
-
-                                  openEditInvoice(invoice);
-                                }}
-                                title="Edit"
-                              >
-                                <Edit className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleDownloadInvoice(invoice)}
-                                title="Download"
-                              >
-                                <Download className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleDownloadPDF(invoice)}
-                                title="Download PDF"
-                                className="text-blue-600 hover:text-blue-700"
-                              >
-                                <FileText className="h-4 w-4" />
-                              </Button>
-                              {currentStatus !== "Paid" && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  onClick={() => openPaymentDialog(invoice)}
-                                  title="Record Payment"
-                                  className="text-green-600 hover:text-green-700"
-                                >
-                                  <DollarSign className="h-4 w-4" />
-                                </Button>
-                              )}
+                            <div className="flex flex-wrap gap-1">
+                              {getPaymentStatusBadge(invoice)}
+                              {getApprovalBadge(invoice.approvalStatus)}
+                              {getSentBadge(invoice)}
                             </div>
+                          </TableCell>
+                          <TableCell>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon" title="Actions">
+                                  <MoreVertical className="h-4 w-4" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem onClick={() => handleViewInvoice(invoice)}>
+                                  <Eye className="h-4 w-4 mr-2" /> View
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() => {
+                                    const status = (invoice.status || "").toLowerCase();
+
+                                    if (isInvoiceLocked(invoice)) {
+                                      toast({
+                                        title: "Cannot Edit Invoice",
+                                        description: getInvoiceLockMessage(invoice),
+                                        variant: "destructive",
+                                      });
+                                      return;
+                                    }
+
+                                    if (status === "partially paid") {
+                                      toast({
+                                        title: "Cannot Edit Invoice",
+                                        description: "This invoice is partially paid and cannot be edited.",
+                                        variant: "destructive",
+                                      });
+                                      return;
+                                    }
+
+                                    openEditInvoice(invoice);
+                                  }}
+                                >
+                                  <Edit className="h-4 w-4 mr-2" /> Edit
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => handleDownloadPDF(invoice)}>
+                                  <FileText className="h-4 w-4 mr-2" /> Download PDF
+                                </DropdownMenuItem>
+                                {currentStatus !== "Paid" && currentStatus !== "Void" && invoice.approvalStatus === "approved" && (
+                                  <DropdownMenuItem onClick={() => openPaymentDialog(invoice)}>
+                                    <DollarSign className="h-4 w-4 mr-2" /> Record Payment
+                                  </DropdownMenuItem>
+                                )}
+                                <DropdownMenuSeparator />
+                                {currentStatus !== "Paid" && currentStatus !== "Void" && (
+                                  <DropdownMenuItem
+                                    onClick={() => handleVoidInvoice(invoice)}
+                                    className="text-amber-600 focus:text-amber-700"
+                                  >
+                                    <Ban className="h-4 w-4 mr-2" /> Void
+                                  </DropdownMenuItem>
+                                )}
+                                {!isInvoiceLocked(invoice) && invoice.amountPaid <= 0 && (
+                                  <DropdownMenuItem
+                                    onClick={() => handleDeleteInvoice(invoice)}
+                                    className="text-red-600 focus:text-red-700"
+                                  >
+                                    <Trash2 className="h-4 w-4 mr-2" /> Delete
+                                  </DropdownMenuItem>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </TableCell>
                         </TableRow>
                       );
@@ -3912,43 +3622,22 @@ ${invoice.taxType === "Sales Tax"
                       <div className="flex justify-between text-sm">
                         <span className="text-muted-foreground">Total Amount:</span>
                         <span className="font-medium">
-                          {currencySym}
-                          {(
-                            formCurrency !== currency
-                              ? (Number(selectedInvoice.total || 0) * Number(selectedInvoice.formExchangeRate || 1))
-                              : Number(selectedInvoice.total || 0)
-                          ).toLocaleString("en-US", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
+                          {formatMoney(Number(selectedInvoice.total || 0), selectedInvoice.currency || currency)}
                         </span>
                       </div>
                       <div className="flex justify-between text-sm">
                         <span className="text-muted-foreground">Amount Paid:</span>
                         <span className="font-medium text-green-600">
-  {currencySym}
-  {Number(selectedInvoice.amountPaid || 0).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                          {formatMoney(Number(selectedInvoice.amountPaid || 0), selectedInvoice.currency || currency)}
+                        </span>
                       </div>
                       <div className="flex justify-between text-sm pt-2 border-t">
                         <span className="text-muted-foreground">Amount Due:</span>
                         <span className="font-bold text-red-600">
-                          {currencySym}
-                          {(
-                            formCurrency !== currency
-                              ? (
-                                Number(selectedInvoice.total || 0) * Number(selectedInvoice.formExchangeRate || 1)
-                              ) - (
-                                Number(selectedInvoice.amountPaid || 0) * Number(selectedInvoice.formExchangeRate || 1)
-                              )
-                              : (Number(selectedInvoice.total || 0) - Number(selectedInvoice.amountPaid || 0))
-                          ).toLocaleString("en-US", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
+                          {formatMoney(
+                            Number(selectedInvoice.total || 0) - Number(selectedInvoice.amountPaid || 0),
+                            selectedInvoice.currency || currency
+                          )}
                         </span>
                       </div>
                     </div>
@@ -4346,7 +4035,15 @@ ${invoice.taxType === "Sales Tax"
                         .filter(i => i.type === "proforma" || i.formIsProforma === true || i.formIsProforma === "proforma")
                         .map((inv) => (
                           <TableRow key={inv.id}>
-                            <TableCell className="font-medium">{inv.invoiceNo}</TableCell>
+                            <TableCell className="font-medium">
+                              <button
+                                type="button"
+                                className="text-primary hover:underline"
+                                onClick={() => handleViewInvoice(inv)}
+                              >
+                                {inv.invoiceNo}
+                              </button>
+                            </TableCell>
                             <TableCell>{inv.customerName}</TableCell>
                             <TableCell>{inv.invoiceDate?.split("T")[0] || "-"}</TableCell>
                             <TableCell>
@@ -4371,7 +4068,17 @@ ${invoice.taxType === "Sales Tax"
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => openEditInvoice(inv)}
+                                onClick={() => {
+                                  if (isInvoiceLocked(inv)) {
+                                    toast({
+                                      title: "Cannot Edit Invoice",
+                                      description: getInvoiceLockMessage(inv),
+                                      variant: "destructive",
+                                    });
+                                    return;
+                                  }
+                                  openEditInvoice(inv);
+                                }}
                                 title="Edit"
                               >
                                 <Edit className="h-4 w-4" />
@@ -4392,48 +4099,199 @@ ${invoice.taxType === "Sales Tax"
         </Tabs>
         {/* View Invoice Dialog */}
         <Dialog open={!!viewInvoice} onOpenChange={(open) => !open && setViewInvoice(null)}>
-          <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Invoice Details</DialogTitle>
-            </DialogHeader>
+          <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
             {viewInvoice && (
-              <div className="space-y-6">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <Label className="text-muted-foreground">Invoice Number</Label>
-                    <p className="font-medium">{viewInvoice.invoiceNo}</p>
+              <>
+                <DialogHeader>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DialogTitle className="text-xl">
+                      {viewInvoice.type === "proforma" ? "Proforma Invoice" : "Invoice"}
+                    </DialogTitle>
+                    <span className="text-muted-foreground font-mono text-sm">{viewInvoice.invoiceNo}</span>
+                    {getPaymentStatusBadge(viewInvoice)}
+                    {getApprovalBadge(viewInvoice.approvalStatus)}
+                    {getSentBadge(viewInvoice)}
                   </div>
-                  <div>
-                    <Label className="text-muted-foreground">Status</Label>
-                    <div className="mt-1">{getStatusBadge(calculateInvoiceStatus(viewInvoice))}</div>
+                </DialogHeader>
+
+                {/* Action toolbar */}
+                <div className="flex flex-wrap items-center gap-1 border-y py-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      const inv = viewInvoice;
+                      if (isInvoiceLocked(inv)) {
+                        toast({
+                          title: "Cannot Edit Invoice",
+                          description: getInvoiceLockMessage(inv),
+                          variant: "destructive",
+                        });
+                        return;
+                      }
+                      setViewInvoice(null);
+                      openEditInvoice(inv);
+                    }}
+                  >
+                    <Edit className="h-4 w-4 mr-1" /> Edit
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => handleDownloadPDF(viewInvoice)}>
+                    <FileText className="h-4 w-4 mr-1" /> PDF / Print
+                  </Button>
+                  {viewInvoice.type === "proforma" && (
+                    <Button variant="ghost" size="sm" onClick={() => handleConvertToInvoice(viewInvoice)}>
+                      <RefreshCw className="h-4 w-4 mr-1" /> Convert to Invoice
+                    </Button>
+                  )}
+                  {viewInvoice.type !== "proforma" && calculateInvoiceStatus(viewInvoice) !== "Paid" && calculateInvoiceStatus(viewInvoice) !== "Void" && viewInvoice.approvalStatus === "approved" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const inv = viewInvoice;
+                        setViewInvoice(null);
+                        openPaymentDialog(inv);
+                      }}
+                    >
+                      <DollarSign className="h-4 w-4 mr-1" /> Record Payment
+                    </Button>
+                  )}
+                  {(!viewInvoice.approvalStatus ||
+                    viewInvoice.approvalStatus === "none" ||
+                    viewInvoice.approvalStatus === "rejected") && (
+                    <Button variant="ghost" size="sm" onClick={() => handleSubmitForApproval(viewInvoice)}>
+                      <CheckCircle2 className="h-4 w-4 mr-1" />
+                      {viewInvoice.approvalStatus === "rejected" ? "Resubmit for Approval" : "Submit for Approval"}
+                    </Button>
+                  )}
+                </div>
+
+                {viewInvoice.approvalStatus === "approved" && !viewInvoice.sentAt && viewInvoice.status !== "Void" && (
+                  <div className="flex items-center justify-between gap-3 text-sm bg-primary/5 border border-primary/20 rounded-md px-3 py-2">
+                    <span>
+                      <strong>What's next?</strong> Send this invoice to your customer or mark it as sent.
+                    </span>
+                    <div className="flex gap-2 shrink-0">
+                      <Button size="sm" disabled={isSendingInvoice} onClick={() => handleSendInvoice(viewInvoice)}>
+                        <Send className="h-4 w-4 mr-1" /> {isSendingInvoice ? "Sending..." : "Send Invoice"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isSendingInvoice}
+                        onClick={() => handleMarkAsSent(viewInvoice)}
+                      >
+                        <Mail className="h-4 w-4 mr-1" /> Mark As Sent
+                      </Button>
+                    </div>
                   </div>
+                )}
+
+                {viewInvoice.approvalStatus === "rejected" && viewInvoice.rejectionReason && (
+                  <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                    <strong>Rejected:</strong> {viewInvoice.rejectionReason}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
                   <div>
                     <Label className="text-muted-foreground">Invoice Date</Label>
-                    <p className="font-medium">{viewInvoice.invoiceDate.split("T")[0]}</p>
+                    <p className="font-medium">{viewInvoice.invoiceDate?.split("T")[0]}</p>
                   </div>
                   <div>
                     <Label className="text-muted-foreground">Due Date</Label>
-                    <p className="font-medium">{viewInvoice.dueDate.split("T")[0]}</p>
+                    <p className="font-medium">{viewInvoice.dueDate?.split("T")[0]}</p>
                   </div>
+                  <div>
+                    <Label className="text-muted-foreground">Reference</Label>
+                    <p className="font-medium">{viewInvoice.referenceNo || viewInvoice.formOrderRef || "—"}</p>
+                  </div>
+                  <div>
+                    <Label className="text-muted-foreground">Type</Label>
+                    <p className="font-medium">{viewInvoice.type === "proforma" ? "Proforma" : "Standard Invoice"}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Customer</CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-1.5 text-sm">
+                      <p className="font-medium">{viewInvoice.customerName}</p>
+                      {viewInvoice.customerGSTIN && (
+                        <p className="text-muted-foreground">GSTIN: {viewInvoice.customerGSTIN}</p>
+                      )}
+                      {viewInvoice.customerPhone && (
+                        <p className="text-muted-foreground">{viewInvoice.customerPhone}</p>
+                      )}
+                      {viewInvoice.formCustomerEmail && (
+                        <p className="text-muted-foreground">{viewInvoice.formCustomerEmail}</p>
+                      )}
+                      {viewInvoice.formContactPerson && (
+                        <p className="text-muted-foreground">Contact: {viewInvoice.formContactPerson}</p>
+                      )}
+                    </CardContent>
+                  </Card>
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Billing / Delivery Address</CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-1.5 text-sm">
+                      <p className="whitespace-pre-line">{viewInvoice.customerAddress || "—"}</p>
+                      {viewInvoice.formShipAddress && (
+                        <>
+                          <p className="text-xs text-muted-foreground uppercase tracking-wide mt-2">Ship To</p>
+                          <p className="whitespace-pre-line">{viewInvoice.formShipAddress}</p>
+                        </>
+                      )}
+                    </CardContent>
+                  </Card>
                 </div>
 
                 <Card>
                   <CardHeader>
-                    <CardTitle>Customer Information</CardTitle>
+                    <CardTitle className="text-base">Items</CardTitle>
                   </CardHeader>
-                  <CardContent className="space-y-2">
-                    <div>
-                      <Label className="text-muted-foreground">Name</Label>
-                      <p className="font-medium">{viewInvoice.customerName}</p>
-                    </div>
-                    <div>
-                      <Label className="text-muted-foreground">GSTIN</Label>
-                      <p className="font-medium">{viewInvoice.customerGSTIN}</p>
-                    </div>
-                    <div>
-                      <Label className="text-muted-foreground">Address</Label>
-                      <p className="font-medium">{viewInvoice.customerAddress}</p>
-                    </div>
+                  <CardContent className="p-0">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Description</TableHead>
+                          <TableHead>HSN</TableHead>
+                          <TableHead className="text-right">Qty</TableHead>
+                          <TableHead className="text-right">Rate</TableHead>
+                          <TableHead className="text-right">Tax</TableHead>
+                          <TableHead className="text-right">Amount</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(viewInvoice.items || []).map((item: any, idx: number) => {
+                          const itemTax =
+                            Number(item.sgst_amount ?? 0) +
+                            Number(item.cgst_amount ?? 0) +
+                            Number(item.igst_amount ?? 0) +
+                            Number(item.vat_amount ?? 0) +
+                            Number(item.sales_tax_amount ?? 0);
+                          return (
+                            <TableRow key={item.id ?? idx}>
+                              <TableCell>{item.description || item.item}</TableCell>
+                              <TableCell>{item.hsn || "—"}</TableCell>
+                              <TableCell className="text-right">{item.quantity}</TableCell>
+                              <TableCell className="text-right">
+                                {formatMoney(Number(item.rate ?? 0), viewInvoice.currency || currency)}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                {formatMoney(itemTax, viewInvoice.currency || currency)}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                {formatMoney(Number(item.total ?? item.amount ?? 0), viewInvoice.currency || currency)}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
                   </CardContent>
                 </Card>
 
@@ -4444,13 +4302,9 @@ ${invoice.taxType === "Sales Tax"
                   <CardContent className="space-y-2">
                     <div className="flex justify-between">
                       <span>Subtotal:</span>
-                     <span className="font-semibold">
-  {currencySym}
-  {(Number(viewInvoice.subtotal || 0) * Number(viewInvoice.formExchangeRate || 1)).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                      <span className="font-semibold">
+                        {formatMoney(Number(viewInvoice.subtotal || 0), viewInvoice.currency || currency)}
+                      </span>
                     </div>
 
                     {/* Show SGST & CGST if GST (CGST/SGST) */}
@@ -4458,23 +4312,15 @@ ${invoice.taxType === "Sales Tax"
                       <>
                         <div className="flex justify-between">
                           <span>SGST:</span>
-                         <span className="font-semibold">
-  {currencySym}
-  {(Number(viewInvoice.sgstTotal || 0) * Number(viewInvoice.formExchangeRate || 1)).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                          <span className="font-semibold">
+                            {formatMoney(Number(viewInvoice.sgstTotal || 0), viewInvoice.currency || currency)}
+                          </span>
                         </div>
                         <div className="flex justify-between">
                           <span>CGST:</span>
-                         <span className="font-semibold">
-  {currencySym}
-  {(Number(viewInvoice.cgstTotal || 0) * Number(viewInvoice.formExchangeRate || 1)).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                          <span className="font-semibold">
+                            {formatMoney(Number(viewInvoice.cgstTotal || 0), viewInvoice.currency || currency)}
+                          </span>
                         </div>
                       </>
                     )}
@@ -4483,18 +4329,12 @@ ${invoice.taxType === "Sales Tax"
                     {viewInvoice.taxType === "GST (India)" && viewInvoice.gstType === "IGST" && (
                       <div className="flex justify-between">
                         <span>IGST:</span>
-                       <span className="font-semibold">
-  {currencySym}
-  {(
-    viewInvoice.items.reduce(
-      (total, item) => total + (item.igst_amount ?? 0),
-      0
-    ) * Number(viewInvoice.formExchangeRate || 1)
-  ).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                        <span className="font-semibold">
+                          {formatMoney(
+                            viewInvoice.items.reduce((total, item) => total + (item.igst_amount ?? 0), 0),
+                            viewInvoice.currency || currency
+                          )}
+                        </span>
                       </div>
                     )}
 
@@ -4503,17 +4343,11 @@ ${invoice.taxType === "Sales Tax"
                       <div className="flex justify-between">
                         <span>VAT:</span>
                         <span className="font-semibold">
-  {currencySym}
-  {(
-    viewInvoice.items.reduce(
-      (total, item) => total + (item.vat_amount ?? 0),
-      0
-    ) * Number(viewInvoice.formExchangeRate || 1)
-  ).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                          {formatMoney(
+                            viewInvoice.items.reduce((total, item) => total + (item.vat_amount ?? 0), 0),
+                            viewInvoice.currency || currency
+                          )}
+                        </span>
                       </div>
                     )}
 
@@ -4521,59 +4355,50 @@ ${invoice.taxType === "Sales Tax"
                     {viewInvoice.taxType === "Sales Tax" && (
                       <div className="flex justify-between">
                         <span>Sales Tax:</span>
-                       <span className="font-semibold">
-  {currencySym}
-  {(
-    viewInvoice.items.reduce(
-      (total, item) => total + (item.sales_tax_amount ?? 0),
-      0
-    ) * Number(viewInvoice.formExchangeRate || 1)
-  ).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                        <span className="font-semibold">
+                          {formatMoney(
+                            viewInvoice.items.reduce((total, item) => total + (item.sales_tax_amount ?? 0), 0),
+                            viewInvoice.currency || currency
+                          )}
+                        </span>
                       </div>
                     )}
 
                     <div className="flex justify-between text-lg border-t pt-2">
                       <span className="font-bold">Total:</span>
-                     <span className="font-bold">
-  {currencySym}
-  {(Number(viewInvoice.total || 0) * Number(viewInvoice.formExchangeRate || 1)).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}
-</span>
+                      <span className="font-bold">
+                        {formatMoney(Number(viewInvoice.total || 0), viewInvoice.currency || currency)}
+                      </span>
                     </div>
                     <div className="flex justify-between text-green-600">
                       <span>Amount Paid:</span>
                       <span className="font-semibold">
-                        {currencySym}
-                        {(Number(viewInvoice.amountPaid || 0) * Number(viewInvoice.formExchangeRate || 1)).toLocaleString(
-                          "en-IN",
-                          {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          }
-                        )}
+                        {formatMoney(Number(viewInvoice.amountPaid || 0), viewInvoice.currency || currency)}
                       </span>
                     </div>
                     <div className="flex justify-between text-red-600 text-lg border-t pt-2">
                       <span className="font-bold">Amount Due:</span>
                       <span className="font-bold">
-                        {currencySym}
-                        {(
-                          (Number(viewInvoice.total || 0) - Number(viewInvoice.amountPaid || 0)) *
-                          Number(viewInvoice.formExchangeRate || 1)
-                        ).toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
+                        {formatMoney(
+                          Number(viewInvoice.total || 0) - Number(viewInvoice.amountPaid || 0),
+                          viewInvoice.currency || currency
+                        )}
                       </span>
                     </div>
                   </CardContent>
                 </Card>
+
+                {(viewInvoice.formNotes || viewInvoice.terms) && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Notes & Terms</CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-2 text-sm text-muted-foreground">
+                      {viewInvoice.formNotes && <p>{viewInvoice.formNotes}</p>}
+                      {viewInvoice.terms && <p>{viewInvoice.terms}</p>}
+                    </CardContent>
+                  </Card>
+                )}
 
                 {viewInvoice.payments.length > 0 && (
                   <Card>
@@ -4604,7 +4429,7 @@ ${invoice.taxType === "Sales Tax"
                     </CardContent>
                   </Card>
                 )}
-              </div>
+              </>
             )}
           </DialogContent>
         </Dialog>

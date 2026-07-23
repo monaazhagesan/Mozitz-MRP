@@ -362,7 +362,7 @@ const totalCustomers = customers.length;
       color: "red",
       icon: "⏱",
       label: "Pending Invoices",
-      value: invoices.filter(i => i.status !== "paid").length,
+      value: invoices.filter(i => i.status !== "Paid").length,
       sub: "Unpaid invoices",
       badge: "live",
       up: false,

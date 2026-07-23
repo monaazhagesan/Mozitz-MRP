@@ -6,10 +6,13 @@ use App\Models\PurchaseOrder;
 use App\Models\GRN;
 use App\Models\GRNItem;
 use App\Models\User;
+use App\Models\Vendor;
+use App\Mail\PurchaseOrderMail;
 use App\Services\PurchaseOrderStatusService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB; // ✅ Add this import
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Mail;
 
 
 class PurchaseOrderController extends Controller
@@ -140,6 +143,22 @@ class PurchaseOrderController extends Controller
     $po = PurchaseOrder::where('user_id', Auth::id())
             ->findOrFail($id);
 
+    // A Completed or Partial PO already has real GRN receipts against it —
+    // deleting it would orphan that receiving history, so block it the
+    // same way Invoices block deleting anything with recorded payments.
+    if (in_array($po->status, ['Completed', 'Partial'])) {
+        return response()->json([
+            'message' => 'This purchase order has receipts recorded against it and cannot be deleted.',
+        ], 422);
+    }
+
+    // Previously this deleted only the PO row, silently orphaning its
+    // lines/taxes/shipments/documents (no DB-level cascade exists) —
+    // mirrors update()'s existing lines()/taxes()/shipments() cleanup.
+    $po->lines()->delete();
+    $po->taxes()->delete();
+    $po->shipments()->delete();
+    $po->documents()->delete();
     $po->delete();
 
     return response()->json([
@@ -168,6 +187,24 @@ public function updateStatus(Request $request, $id)
     $po = PurchaseOrder::with('lines')
             ->where('user_id', Auth::id())
             ->findOrFail($id);
+
+    // Cancel is a one-way, terminal action (mirrors Invoice's Void rules) —
+    // block it once the PO is already fully received or already
+    // cancelled. Every other transition (Approved/Partial/Completed) is
+    // left unguarded since other flows (e.g. GRN receiving) already drive
+    // those automatically.
+    if ($request->status === 'Cancel') {
+        if ($po->status === 'Completed') {
+            return response()->json([
+                'message' => 'Cannot cancel a Completed purchase order.',
+            ], 422);
+        }
+        if ($po->status === 'Cancel') {
+            return response()->json([
+                'message' => 'This purchase order is already cancelled.',
+            ], 422);
+        }
+    }
 
     // Only update the status field
     $po->status = $request->status;
@@ -245,6 +282,79 @@ public function generatePDF(Request $request)
     $html = view('pdf.purchase-order', compact('po', 'company'))->render();
 
     return response()->json(['html' => $html]);
+}
+
+// Blocks send/mark-as-sent while a PO hasn't been approved yet or has
+// been cancelled — mirrors Invoice's approval_status gate, mapped onto
+// PurchaseOrder's flat status field (no separate approval_status here).
+private function blockIfPoNotSendable(PurchaseOrder $po)
+{
+    if ($po->status === 'Awaiting Approval') {
+        return response()->json(['message' => 'Only an Approved purchase order can be sent.'], 422);
+    }
+    if ($po->status === 'Cancel') {
+        return response()->json(['message' => 'This purchase order has been cancelled and cannot be sent.'], 422);
+    }
+    if ($po->sent_at !== null) {
+        return response()->json(['message' => 'This purchase order has already been sent.'], 422);
+    }
+    return null;
+}
+
+public function markAsSent($id)
+{
+    $po = PurchaseOrder::where('user_id', Auth::id())->findOrFail($id);
+
+    if ($blocked = $this->blockIfPoNotSendable($po)) {
+        return $blocked;
+    }
+
+    // Atomic claim (see InvoiceController::sendInvoice() for why) so a
+    // double-click can't race past the sent_at check.
+    $claimed = PurchaseOrder::where('id', $id)->where('user_id', Auth::id())->whereNull('sent_at')->update(['sent_at' => now()]);
+    if (!$claimed) {
+        return response()->json(['message' => 'This purchase order has already been sent.'], 422);
+    }
+
+    return response()->json($po->fresh(['lines']));
+}
+
+public function sendPO($id)
+{
+    $po = PurchaseOrder::with('lines')->where('user_id', Auth::id())->findOrFail($id);
+
+    if ($blocked = $this->blockIfPoNotSendable($po)) {
+        return $blocked;
+    }
+
+    // PurchaseOrder only stores the vendor's name as a plain string (no
+    // vendor_id FK), so the vendor's email has to be looked up from the
+    // Vendor master by matching that name against company/vendor_name.
+    $vendor = Vendor::where('company', $po->vendor)
+        ->orWhere('vendor_name', $po->vendor)
+        ->first();
+
+    if (!$vendor || empty($vendor->email)) {
+        return response()->json([
+            'message' => 'No email on file for this vendor. Add one in Vendor Master, or use Mark As Sent instead.',
+        ], 422);
+    }
+
+    $claimed = PurchaseOrder::where('id', $id)->where('user_id', Auth::id())->whereNull('sent_at')->update(['sent_at' => now()]);
+    if (!$claimed) {
+        return response()->json(['message' => 'This purchase order has already been sent.'], 422);
+    }
+
+    $company = Auth::user();
+
+    try {
+        Mail::to($vendor->email)->send(new PurchaseOrderMail($po, $company));
+    } catch (\Exception $e) {
+        PurchaseOrder::where('id', $id)->update(['sent_at' => null]);
+        return response()->json(['message' => 'Failed to send email: ' . $e->getMessage()], 500);
+    }
+
+    return response()->json($po->fresh(['lines']));
 }
 
  public function update(Request $request, $id)
