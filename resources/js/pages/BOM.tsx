@@ -65,8 +65,14 @@ type TreeNode = {
   children: TreeNode[];
 };
 
+// Checked before the generic "component" substring match below:
+// "Manufacturing Component (MC)" contains the substring "component" and
+// would otherwise render with the purchased-style amber badge instead of
+// the manufactured-style emerald one it actually behaves as.
 const typeBadge = (type: string) => {
   const t = (type || "").toLowerCase();
+  if (t.includes("manufacturing component") || t.includes("(mc)")) return "bg-emerald-50 text-emerald-700 border-emerald-200";
+  if (t.includes("consumable")) return "bg-blue-50 text-blue-700 border-blue-200";
   if (t.includes("product")) return "bg-emerald-50 text-emerald-700 border-emerald-200";
   if (t.includes("assembly")) return "bg-teal-50 text-teal-700 border-teal-200";
   if (t.includes("component")) return "bg-amber-50 text-amber-700 border-amber-200";
@@ -74,6 +80,8 @@ const typeBadge = (type: string) => {
 };
 const typeIcon = (type: string) => {
   const t = (type || "").toLowerCase();
+  if (t.includes("manufacturing component") || t.includes("(mc)")) return <Package className="h-3.5 w-3.5 text-emerald-600" />;
+  if (t.includes("consumable")) return <Boxes className="h-3.5 w-3.5 text-blue-600" />;
   if (t.includes("product")) return <Package className="h-3.5 w-3.5 text-emerald-600" />;
   if (t.includes("assembly")) return <Layers className="h-3.5 w-3.5 text-teal-600" />;
   if (t.includes("component")) return <CompIcon className="h-3.5 w-3.5 text-amber-600" />;
@@ -1369,12 +1377,19 @@ export default function BOM() {
                 <SelectContent>
                   {inventoryItems
                     .filter(item =>
-                      (item.item_type === "Material" || item.item_type === "Component" || item.item_type === "Product") &&
+                      [
+                        "Material",
+                        "Raw Material (RM)",
+                        "Consumable",
+                        "Component",
+                        "Product",
+                        "Manufacturing Component (MC)",
+                      ].includes(item.item_type ?? "") &&
                       item.item_code !== headers.find(h => h.id === addParentBomId)?.item_code
                     )
                     .map((item) => (
                       <SelectItem key={item.item_code} value={item.item_code}>
-                        {item.item_code}{item.item_type === "Product" ? " (Sub-Assembly)" : ""}
+                        {item.item_code}{["Product", "Manufacturing Component (MC)"].includes(item.item_type ?? "") ? " (Sub-Assembly)" : ""}
                       </SelectItem>
                     ))}
                 </SelectContent>

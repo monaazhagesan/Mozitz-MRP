@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Search, Plus, Eye, Edit, Trash2, FileText, DollarSign, X, ChevronDown, ChevronRight, IndianRupee, AlertCircle, CheckCircle2, Receipt, Settings, RefreshCw, Bell, Calendar, Clock, Send, Mail, MoreVertical, Ban } from "lucide-react";
 import { useEffect } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Switch } from "@/components/ui/switch";
 import axios, { AxiosResponse } from "axios";
 import { Money } from "@/components/Money";
@@ -224,6 +225,10 @@ interface RecurringInvoice {
 
 const Invoices = () => {
   const { toast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [deliveryChallanId, setDeliveryChallanId] = useState<number | null>(null);
+  const [pendingCustomerEmail, setPendingCustomerEmail] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState("invoices");
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
@@ -422,6 +427,114 @@ const currencySymbol = getSymbolFromCurrency(
   const [placeOfSupply, setPlaceOfSupply] = useState("");
   const [gstType, setGstType] = useState(""); // CGST+SGST, IGST
   const [cessPercentage, setCessPercentage] = useState(0);
+
+  // Consumes the "Create Invoice" prefill sent from a Delivery Challan
+  // (DeliveryChallanTab.tsx) — mirrors Planning.tsx's reworkJob pattern:
+  // populate the Create dialog, open it for review, then clear the route
+  // state so refreshing/revisiting doesn't re-trigger it. Deliberately
+  // does NOT set taxType/gstType — the source Order carries no GST
+  // configuration at all, so the user picks that here rather than the
+  // invoice being saved with a guessed tax scheme.
+  useEffect(() => {
+    const prefill = (location.state as any)?.prefillInvoice;
+    const dcId = (location.state as any)?.deliveryChallanId;
+    if (prefill) {
+      const customer = prefill.customer || {};
+      // Don't guess customerId's type here — the Customer Name <Select>
+      // matches by the exact value type customers[] items carry (number
+      // vs string mismatches leave it showing blank even though the
+      // other fields below are correctly filled). Match by email once
+      // customers[] has loaded instead (see the effect right below).
+      if (customer.email) {
+        setPendingCustomerEmail(customer.email);
+      }
+      setFormCustomerName(customer.customer_name || "");
+      setFormCustomerGSTIN(customer.gst_number || "");
+      setFormCustomerAddress(
+        customer.billing_address ||
+          buildAddressFromParts(
+            customer.address_line1,
+            customer.address_line2,
+            customer.city,
+            customer.state,
+            customer.postal_code,
+            customer.country
+          )
+      );
+      if (customer.same_as_billing === false) {
+        setFormShipAddress(
+          customer.shipping_address ||
+            buildAddressFromParts(
+              customer.shipping_address_line1,
+              customer.shipping_address_line2,
+              customer.shipping_city,
+              customer.shipping_state,
+              customer.shipping_postal_code,
+              customer.shipping_country
+            )
+        );
+      } else {
+        setFormShipAddress("");
+      }
+      setFormCustomerPhone(customer.mobile || customer.phone || "");
+      setFormCustomerEmail(customer.email || "");
+      setFormContactPerson(customer.contact_person || "");
+      setFormCurrency(customer.currency || currency);
+      setFormOrderRef(prefill.order_reference || "");
+
+      const items: InvoiceItem[] = (prefill.items || []).map((item: any, index: number) => ({
+        id: `dc-${Date.now()}-${index}`,
+        description: item.description || "",
+        hsn: item.hsn || "",
+        material: item.material || "",
+        quantity: Number(item.quantity) || 0,
+        rate: Number(item.rate) || 0,
+        amount: Number(item.amount) || 0,
+        sgst: 0,
+        cgst: 0,
+        tds: 0,
+        discount: 0,
+        sgst_percent: Number(item.sgst_percent) || 0,
+        sgst_amount: 0,
+        cgst_percent: Number(item.cgst_percent) || 0,
+        cgst_amount: 0,
+        igst_percent: Number(item.igst_percent) || 0,
+        igst_amount: 0,
+        vat_percent: Number(item.vat_percent) || 0,
+        vat_amount: 0,
+        sales_tax_percent: Number(item.sales_tax_percent) || 0,
+        sales_tax_amount: 0,
+      }));
+      if (items.length > 0) {
+        setInvoiceItems(items);
+      }
+
+      setDeliveryChallanId(dcId ? Number(dcId) : null);
+      setIsCreateDialogOpen(true);
+
+      toast({
+        title: "Invoice pre-filled",
+        description: `From ${prefill.dc_number}. Review and set the tax type before saving.`,
+      });
+
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state]);
+
+  // Completes the customerId sync once customers[] has actually loaded —
+  // matching against a real entry's own `id` (whatever type it carries)
+  // is what makes the Customer Name <Select> (value={cust.id}) actually
+  // show the matched name instead of blank.
+  useEffect(() => {
+    if (pendingCustomerEmail && customers.length > 0) {
+      const match = customers.find((c: any) => c.email === pendingCustomerEmail);
+      if (match) {
+        setCustomerId((match as any).id);
+      }
+      setPendingCustomerEmail(null);
+    }
+  }, [customers, pendingCustomerEmail]);
 
   const [frequency, setFrequency] = useState(""); // Monthly, Quarterly
   const [startDate, setStartDate] = useState("");
@@ -2330,6 +2443,12 @@ const currencySymbol = getSymbolFromCurrency(
           : null,
 
         type: formIsProforma ? "proforma" : "invoice",
+
+        // Links this invoice back to the Delivery Challan it was
+        // pre-filled from (see the prefillInvoice effect above) — only
+        // set once actually saved, so cancelling the form doesn't wrongly
+        // mark the DC as invoiced.
+        delivery_challan_id: deliveryChallanId || undefined,
       };
 
       // ========================
@@ -2346,6 +2465,7 @@ const currencySymbol = getSymbolFromCurrency(
       } else {
         response = await axios.post("/api/invoices", payload);
         setInvoices((prev) => [...prev, response.data]);
+        setDeliveryChallanId(null);
       }
 
       // Save Recurring if enabled

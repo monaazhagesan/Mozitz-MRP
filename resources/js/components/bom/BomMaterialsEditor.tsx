@@ -118,13 +118,20 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
                 <SelectContent>
                   {inventoryItems
                     .filter(item =>
-                      (item.item_type === "Material" || item.item_type === "Component" || item.item_type === "Product") &&
+                      [
+                        "Material",
+                        "Raw Material (RM)",
+                        "Consumable",
+                        "Component",
+                        "Product",
+                        "Manufacturing Component (MC)",
+                      ].includes(item.item_type ?? "") &&
                       item.item_code !== excludeItemCode
                     )
                     .map((item) => (
                       <SelectItem key={item.item_code} value={item.item_code}>
                         {item.item_code} — {item.item_name}
-                        {item.item_type === "Product" ? " (Sub-Assembly)" : ""} [{item.quantity_on_hand ?? 0}]
+                        {["Product", "Manufacturing Component (MC)"].includes(item.item_type ?? "") ? " (Sub-Assembly)" : ""} [{item.quantity_on_hand ?? 0}]
                       </SelectItem>
                     ))}
                 </SelectContent>

@@ -124,9 +124,17 @@ const NUMERIC_FIELDS: Array<keyof MRPItem> = [
 
 const TYPE_PREFIX: Record<string, string> = {
   Material: "MAT",
+  "Raw Material (RM)": "RM",
+  Consumable: "CON",
   Product: "PRD",
   Component: "CMP",
+  "Manufacturing Component (MC)": "MC",
 };
+
+// "Manufacturing Component (MC)" is manufactured (needs a BOM/routing) just
+// like "Product" — everything gating the BOM-setup wizard/steps on
+// item_type must check this list, not a literal === "Product".
+const MANUFACTURED_ITEM_TYPES = ["Product", "Manufacturing Component (MC)"];
 
 const SAMPLE_COMPONENTS = [
   "SKF Bearing 6205",
@@ -338,7 +346,7 @@ function Stepper({ step }: { step: 1 | 2 | 3 }) {
 const emptyItem: Omit<MRPItem, "id"> = {
   item_code: "",
   item_name: "",
-  item_type: "Material",
+  item_type: "Raw Material (RM)",
   on_hand: 0,
   allocated: 0,
   bom_req: 0,
@@ -453,7 +461,7 @@ setAddQty,
   // BOM rows
   // Add-stock panel state
   const [stockItem, setStockItem] = useState<{ cur: number; uom: string } | null>(null);
-  const isProduct = editing?.item_type === "Product";
+  const isProduct = MANUFACTURED_ITEM_TYPES.includes(editing?.item_type ?? "");
   const bomIsActive = editingBomStatus === "Active";
 
   // Reset when dialog opens/closes
@@ -656,7 +664,7 @@ const netRequirement = Math.max(
                     Type <span className="text-destructive">*</span>
                   </Label>
                   <Select
-                    value={editing.item_type ?? "Material"}
+                    value={editing.item_type ?? "Raw Material (RM)"}
                     onValueChange={handleTypeChange}
                      disabled={!isNew}
                   >
@@ -664,9 +672,10 @@ const netRequirement = Math.max(
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="Material">Material</SelectItem>
+                      <SelectItem value="Raw Material (RM)">Raw Material (RM)</SelectItem>
+                      <SelectItem value="Consumable">Consumable</SelectItem>
+                      <SelectItem value="Manufacturing Component (MC)">Manufacturing Component (MC)</SelectItem>
                       <SelectItem value="Product">Product (manufactured)</SelectItem>
-
                     </SelectContent>
                   </Select>
                 </div>
@@ -866,7 +875,16 @@ const netRequirement = Math.max(
                 rows={materialRows}
                 onRowsChange={setMaterialRows}
                 inventoryItems={items
-                  .filter((i) => i.item_type === "Material" || i.item_type === "Component" || i.item_type === "Product")
+                  .filter((i) =>
+                    [
+                      "Material",
+                      "Raw Material (RM)",
+                      "Consumable",
+                      "Component",
+                      "Product",
+                      "Manufacturing Component (MC)",
+                    ].includes(i.item_type)
+                  )
                   .map((i) => ({
                     item_code: i.item_code,
                     item_name: i.item_name,
@@ -1652,7 +1670,7 @@ const saveBomOperations = async (bomId: string, opRows: NewOperationRow[]) => {
 // Only ever called when the BOM is Draft (or doesn't exist yet) — Step 2/3
 // render read-only for an Active BOM, so this path never runs against one.
 // The backend's Active-BOM immutability guard is defense in depth on top.
-const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: string, rows: NewMaterialRow[], opRows: NewOperationRow[] = []) => {
+const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: string, rows: NewMaterialRow[], opRows: NewOperationRow[] = [], itemType: string = "Product") => {
   const headerRes = await axios.get("/api/bom-headers/by-item-code", {
     params: { item_code: itemCode },
   });
@@ -1661,7 +1679,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
   if (!bomHeader) {
     const createRes = await axios.post("/api/bom-headers", {
-      item_type: "Product",
+      item_type: itemType,
       item_code: itemCode,
       item_name: itemName,
       uom,
@@ -1700,7 +1718,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     setEditingBomId(null);
     setEditingBomStatus(null);
     setActivateBomNow(true);
-    const defaultType = "Material";
+    const defaultType = "Raw Material (RM)";
     setEditing({
       id: "",
       ...emptyItem,
@@ -1773,9 +1791,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
       const itemType = editing.item_type || payload.item_type;
 
-      if (itemType === "Product" && materialRows.length > 0) {
+      if (MANUFACTURED_ITEM_TYPES.includes(itemType) && materialRows.length > 0) {
         const bomHeaderRes = await axios.post("/api/bom-headers", {
-          item_type: "Product",
+          item_type: itemType,
           item_code: createdItem.item_code,
           item_name: createdItem.item_name,
           uom: stockUom || editing.uom || "Nos",
@@ -1819,13 +1837,14 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
   toast.success("Item updated successfully");
 
-  if (editing.item_type === "Product" && editingBomStatus !== "Active") {
+  if (MANUFACTURED_ITEM_TYPES.includes(editing.item_type ?? "") && editingBomStatus !== "Active") {
     bomIdToMaybeActivate = await ensureBomAndUpdate(
       editing.item_code,
       editing.item_name || editing.item_code,
       stockUom || editing.uom || "Nos",
       materialRows,
-      operationRows
+      operationRows,
+      editing.item_type || "Product"
     );
   }
 }

@@ -20,6 +20,28 @@ use Laravel\Socialite\Facades\Socialite;
 
 class AuthController extends Controller
 {
+    /**
+     * India requires an exact 10-digit mobile number; every other country
+     * gets a generic 7-15 digit range (the general length real phone
+     * numbers fall into worldwide) since no per-country validation library
+     * is installed. Returns null when valid, or an error message string.
+     */
+    private function validatePhoneForCountry(?string $countryCode, ?string $phone): ?string
+    {
+        if (!$phone) {
+            return null;
+        }
+
+        $phone = trim($phone);
+        $isIndia = trim((string) $countryCode) === '91';
+        $pattern = $isIndia ? '/^\d{10}$/' : '/^\d{7,15}$/';
+
+        if (!preg_match($pattern, $phone)) {
+            return 'Please enter a valid phone number for the selected country.';
+        }
+
+        return null;
+    }
 
 public function getProfile()
 {
@@ -43,9 +65,14 @@ public function getProfile()
         'last_name' => 'nullable|string|max:255',
         'company' => 'nullable|string|max:255',
         'phone' => 'nullable|string|max:20',
+        'country_code' => 'nullable|string|max:5',
         'country' => 'nullable|string|max:100',
         'currency' => 'nullable|string|max:10',
     ]);
+
+    if ($phoneError = $this->validatePhoneForCountry($request->country_code, $request->phone)) {
+        return response()->json(['message' => $phoneError], 422);
+    }
 
     $user = User::create([
         'email' => $request->email,
@@ -56,6 +83,7 @@ public function getProfile()
         'last_name' => $request->last_name,
         'company' => $request->company,
          'phone' => $request->phone,
+         'country_code' => $request->country_code,
          'country' => $request->country,
         'currency' => $request->currency,
     ]);
@@ -76,7 +104,7 @@ public function getProfile()
     Auth::login($user);
 
     return response()->json([
-        'user' => $user->load(['role.permissions', 'departments'])
+        'user' => $user->load(['role.permissions', 'departments', 'organization'])
     ]);
 }
 
@@ -142,6 +170,7 @@ $user = Auth::user();
         'country' => 'nullable|string|max:100',
         'currency' => 'nullable|string|max:10',
         'phone' => 'nullable|string|max:20',
+        'country_code' => 'nullable|string|max:5',
         'gstin' => 'nullable|string|max:50',
         'pan' => 'nullable|string|max:50',
         'address' => 'nullable|string|max:255',
@@ -152,6 +181,10 @@ $user = Auth::user();
         'bank_name' => 'nullable|string|max:255',
         'branch' => 'nullable|string|max:255',
     ]);
+
+    if ($phoneError = $this->validatePhoneForCountry($request->country_code, $request->phone)) {
+        return response()->json(['message' => $phoneError], 422);
+    }
 
      if ($request->filled('password')) {
 
@@ -169,14 +202,21 @@ $user = Auth::user();
         ], 422);
     }
 
-    // 3. check confirm password match
+    // 3. new password must differ from the current one
+    if (Hash::check($request->password, $user->password)) {
+        return response()->json([
+            'message' => 'The new password must be different from your current password.'
+        ], 422);
+    }
+
+    // 4. check confirm password match
     if ($request->password !== $request->confirm_password) {
         return response()->json([
             'message' => 'New password and confirm password do not match'
         ], 422);
     }
 
-    // 4. update password
+    // 5. update password
     $user->password = Hash::make($request->password);
 }
 
@@ -187,6 +227,7 @@ $user = Auth::user();
         'country',
         'currency',
         'phone',
+        'country_code',
         'gstin',
         'pan',
         'address',
@@ -230,7 +271,7 @@ $user = Auth::user();
         $request->session()->regenerate();
 
         return response()->json([
-            'user' => Auth::user()->load(['role.permissions', 'departments'])
+            'user' => Auth::user()->load(['role.permissions', 'departments', 'organization'])
         ]);
     }
 
@@ -241,7 +282,7 @@ $user = Auth::user();
 
         return response()->json([
             'logged_in' => Auth::check(),
-            'user' => $user ? $user->load(['role.permissions', 'departments']) : null,
+            'user' => $user ? $user->load(['role.permissions', 'departments', 'organization']) : null,
         ]);
     }
 
@@ -298,6 +339,14 @@ $user = Auth::user();
         'email' => 'required|email|exists:users,email',
         'password' => 'required|string|min:8|confirmed',
     ]);
+
+    $existingUser = User::where('email', $request->email)->first();
+    if ($existingUser && Hash::check($request->password, $existingUser->password)) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Your new password cannot be the same as your previous password.',
+        ], 422);
+    }
 
     $status = Password::broker('users')->reset(
         $request->only('email', 'password', 'password_confirmation', 'token'),

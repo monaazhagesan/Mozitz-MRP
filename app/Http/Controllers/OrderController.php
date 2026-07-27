@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\InventoryStock;
 use App\Models\StockTransaction;
+use App\Services\OrderProductionPlanService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -189,10 +190,13 @@ class OrderController extends Controller
 
             DB::commit();
 
+            $fresh = $order->fresh('items');
+            OrderProductionPlanService::attachToOrders([$fresh]);
+
             return response()->json([
                 'success' => true,
                 'message' => 'Order updated successfully',
-                'data' => $order->fresh('items')
+                'data' => $fresh
             ]);
         } catch (\Exception $e) {
 
@@ -288,6 +292,8 @@ class OrderController extends Controller
                     $item->balance_qty = max(0, $orderedQty - $deliveredQty);
                 }
             }
+
+            OrderProductionPlanService::attachToOrders($orders);
 
             return response()->json([
                 'success' => true,

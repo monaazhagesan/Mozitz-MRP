@@ -33,6 +33,18 @@ const countryOptions = countries.map((c) => ({
   value: c.cca2,
 }));
 
+const callingCodeOptions = countries
+  .filter((c) => c.idd?.root)
+  .map((c) => {
+    const dialCode = `${c.idd.root.replace('+', '')}${c.idd.suffixes?.[0] ?? ''}`;
+    return {
+      cca2: c.cca2,
+      dialCode,
+      label: `${c.name.common} (+${dialCode})`,
+    };
+  })
+  .sort((a, b) => a.label.localeCompare(b.label));
+
 const currencyOptions = currencyCodes.data.map((c) => ({
   label: `${c.code} - ${c.currency}`,
   value: c.code,
@@ -154,6 +166,9 @@ const Auth = () => {
   const [regEmail, setRegEmail] = useState('');
   const [company, setCompany] = useState('');
   const [phone, setPhone] = useState('');
+  const [countryCode, setCountryCode] = useState('');
+  const [countryCodeQuery, setCountryCodeQuery] = useState('');
+  const [showCountryCodeList, setShowCountryCodeList] = useState(false);
   const [regPw, setRegPw] = useState('');
   const [showRegPw, setShowRegPw] = useState(false);
   const [terms, setTerms] = useState(false);
@@ -194,13 +209,20 @@ const Auth = () => {
       return;
     }
 
+    if (!countryCode.trim()) {
+      toast.error('Please select a country code');
+      return;
+    }
+
     if (!phone.trim()) {
   toast.error('Please enter your phone number');
   return;
 }
 
-if (!/^\d{10}$/.test(phone.trim())) {
-  toast.error('Phone number must be exactly 10 digits');
+const isIndiaPhone = countryCode.trim() === '91';
+const phonePattern = isIndiaPhone ? /^\d{10}$/ : /^\d{7,15}$/;
+if (!phonePattern.test(phone.trim())) {
+  toast.error(isIndiaPhone ? 'Mobile number must be exactly 10 digits' : 'Mobile number must be 7–15 digits');
   return;
 }
 
@@ -239,7 +261,8 @@ if (!/^\d{10}$/.test(phone.trim())) {
       company,
        phone,
       country,
-      currency
+      currency,
+      countryCode
     );
 
     setRegLoading(false);
@@ -256,21 +279,13 @@ if (!/^\d{10}$/.test(phone.trim())) {
         toast.error(message);
       }
     } else {
-      toast.success("Account created successfully! You can now sign in.");
+      toast.success("Account created successfully!");
 
-      setTab("login");
-
-      setFirst("");
-      setLast("");
-      setRegEmail("");
-      setRegPw("");
-      setCompany("");
-      setPhone('');
-      setCountry("");
-      setCountryQuery("");
-
-      setCurrency("");
-      setCurrencyQuery("");
+      // The signup response already logs the user in server-side and
+      // populates AuthProvider's user state (see useAuth.tsx's signUp) —
+      // send them straight into the Setup Wizard instead of bouncing back
+      // to the login tab and making them sign in a second time.
+      navigate('/setup');
     }
   };
 
@@ -443,15 +458,57 @@ if (!/^\d{10}$/.test(phone.trim())) {
             </Field>
 
             <Field label="Phone Number" htmlFor="reg-phone">
-  <InputWrap
-    id="reg-phone"
-    icon={Phone}
-    type="tel"
-    value={phone}
-    onChange={setPhone}
-    placeholder="+91 9876543210"
-    autoComplete="tel"
-  />
+  <div className="flex gap-2">
+    <div className="relative w-[40%]">
+      <InputWrap
+        id="reg-country-code"
+        icon={Globe}
+        value={countryCodeQuery}
+        onChange={(v) => {
+          setCountryCodeQuery(v);
+          setCountryCode('');
+          setShowCountryCodeList(true);
+        }}
+        placeholder="Country code"
+        autoComplete="off"
+      />
+
+      {showCountryCodeList && countryCodeQuery && (
+        <div className="absolute z-50 w-full mt-1 max-h-48 overflow-auto bg-white border border-black/10 rounded-lg shadow">
+          {callingCodeOptions
+            .filter((c) =>
+              c.label.toLowerCase().includes(countryCodeQuery.toLowerCase())
+            )
+            .slice(0, 10)
+            .map((c) => (
+              <div
+                key={c.cca2}
+                onClick={() => {
+                  setCountryCode(c.dialCode);
+                  setCountryCodeQuery(`+${c.dialCode}`);
+                  setShowCountryCodeList(false);
+                }}
+                className="px-3 py-2 text-sm hover:bg-[#F4F3EF] cursor-pointer"
+              >
+                {c.label}
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+
+    <div className="flex-1">
+      <InputWrap
+        id="reg-phone"
+        icon={Phone}
+        type="tel"
+        value={phone}
+        onChange={(v) => setPhone(v.replace(/[^\d]/g, ''))}
+        placeholder="9876543210"
+        autoComplete="tel"
+      />
+    </div>
+  </div>
 </Field>
             <Field label="Country" htmlFor="reg-country">
               <div className="relative">

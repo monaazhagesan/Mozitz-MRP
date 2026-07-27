@@ -330,7 +330,7 @@ export const JobCardDialog = ({
     // Gather every Product line on the order (fall back to the order's own
     // legacy single-item fields for orders with no order_items relation).
     const items = Array.isArray(order.items) ? order.items : [];
-    const productLines = items.filter((i: any) => i.item_type === "Product");
+    const productLines = items.filter((i: any) => ["Product", "Manufacturing Component (MC)"].includes(i.item_type));
     const lines = (productLines.length > 0
       ? productLines
       : order.item_code
@@ -575,7 +575,7 @@ setOperations([]); // clear previous routing immediately
 
       return order.items.some(
         (item: any) =>
-          item.itemCode === itemCode && item.itemType === "Product"
+          item.itemCode === itemCode && ["Product", "Manufacturing Component (MC)"].includes(item.itemType)
       );
     });
 

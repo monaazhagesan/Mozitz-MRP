@@ -34,12 +34,15 @@ use App\Http\Controllers\ItemBatchController;
 use App\Http\Controllers\ItemSerialController;
 use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\CompanyDetailController;
+use App\Http\Controllers\TaxRateController;
+use App\Http\Controllers\OnboardingController;
 use App\Http\Controllers\UploadController;
 use App\Http\Controllers\InventoryInsightsController;
 use App\Http\Controllers\LedgerEntryController;
 use App\Http\Controllers\CreditNoteController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\OrderPackageController;
+use App\Http\Controllers\DeliveryChallanController;
 use App\Http\Controllers\CreditNoteItemController;
 use App\Http\Controllers\PurchaseOrderController;
 use App\Http\Controllers\PurchaseOrderLineController;
@@ -233,6 +236,9 @@ Route::put('/team/{id}/permissions', [TeamController::class, 'updatePermissions'
 Route::get('/organization-settings', [OrganizationSettingsController::class, 'show']);
 Route::put('/organization-settings', [OrganizationSettingsController::class, 'update'])->middleware('permission:settings.manage_general');
 
+Route::apiResource('/tax-rates', TaxRateController::class);
+Route::post('/onboarding/complete', [OnboardingController::class, 'complete']);
+
 Route::apiResource('/locations', LocationController::class);
 Route::get('/storage-bins', [StorageBinController::class, 'apiIndex']);
 Route::post('/storage-bins', [StorageBinController::class, 'store']);
@@ -302,6 +308,12 @@ Route::post('/order-packages', [OrderPackageController::class, 'store']);
 Route::get('/order-packages/{id}', [OrderPackageController::class, 'show']);
 Route::put('/order-packages/{id}', [OrderPackageController::class, 'update']);
 Route::delete('/order-packages/{id}', [OrderPackageController::class, 'destroy']);
+
+Route::get('/delivery-challans', [DeliveryChallanController::class, 'index']);
+Route::post('/delivery-challans', [DeliveryChallanController::class, 'store']);
+Route::get('/delivery-challans/{id}', [DeliveryChallanController::class, 'show']);
+Route::get('/delivery-challans/{id}/invoice-data', [DeliveryChallanController::class, 'invoiceData']);
+Route::post('/generate-delivery-challan-pdf', [DeliveryChallanController::class, 'generatePDF']);
 
 
 Route::apiResource('purchase-orders', PurchaseOrderController::class);

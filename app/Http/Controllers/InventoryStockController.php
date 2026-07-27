@@ -146,7 +146,11 @@ $data['uom'] = $data['uom'] ?? 'Nos';
 
             $prefix = match ($data['item_type']) {
                 'Product' => 'PRD',
+                'Manufacturing Component (MC)' => 'MC',
                 'Component' => 'MAT',
+                'Raw Material (RM)' => 'RM',
+                'Consumable' => 'CON',
+                'Material' => 'MAT',
                 default => 'IT'
             };
 
@@ -403,7 +407,7 @@ if (!empty($data['location_id'])) {
             'item_name' => 'nullable|string|max:100',
             'sku' => 'nullable|string|max:50',
             'description' => 'nullable|string|max:500',
-            'item_type' => 'nullable|string|in:Product,Component,Material,N/A',
+            'item_type' => 'nullable|string|in:Product,Component,Material,N/A,Raw Material (RM),Manufacturing Component (MC),Consumable',
             'quantity_on_hand' => 'nullable|numeric|min:0',
             'allocated_quantity' => 'nullable|numeric|min:0',
             'open_po' => 'nullable|numeric|min:0',

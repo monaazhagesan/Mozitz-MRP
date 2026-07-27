@@ -16,7 +16,11 @@ class CompanyDetailController extends Controller
 
      public function index()
     {
-        $company = CompanyDetail::where('user_id', Auth::id())->first();
+        // No manual user_id filter here — CompanyDetail's BelongsToOrganization
+        // global scope already restricts this to the caller's organization,
+        // and one company record is shared by every user in that organization
+        // (mirrors the fix already applied to LocationController).
+        $company = CompanyDetail::first();
 
         return response()->json($company);
     }
@@ -38,12 +42,13 @@ class CompanyDetailController extends Controller
         'branch' => 'nullable|string',
     ]);
 
-    $company = CompanyDetail::where('user_id', Auth::id())->first();
+    $company = CompanyDetail::first();
+
+    $data['user_id'] = Auth::id(); // who last edited it, not the lookup key
 
     if ($company) {
         $company->update($data);
     } else {
-        $data['user_id'] = Auth::id(); // ✅ IMPORTANT FIX
         $company = CompanyDetail::create($data);
     }
 

@@ -110,6 +110,8 @@ interface OrderPackagesTabProps {
 
 const OrderPackagesTab = ({ orders: propOrders }: OrderPackagesTabProps) => {
   const [packages, setPackages] = useState<OrderPackage[]>([]);
+  const [dcByPackage, setDcByPackage] = useState<Record<string, string>>({});
+  const [generatingDcFor, setGeneratingDcFor] = useState<string | null>(null);
   const [selectedPackages, setSelectedPackages] = useState<Set<string>>(new Set());
   const [newPackageOpen, setNewPackageOpen] = useState(false);
   const [scanModeActive, setScanModeActive] = useState(false);
@@ -829,12 +831,61 @@ if (order) {
     }
   };
 
+  // Which packages already have a Delivery Challan generated, mapped to
+  // its dc_number so the card can offer "View" (print) instead of
+  // "Generate" once one exists — mirrors how a package's own status
+  // (not_shipped/shipped/delivered) gates its action buttons below.
+  const fetchDeliveryChallans = async () => {
+    try {
+      const response = await axios.get("/api/delivery-challans");
+      const list = Array.isArray(response.data) ? response.data : [];
+      const map: Record<string, string> = {};
+      list.forEach((dc: any) => {
+        map[String(dc.order_package_id)] = dc.dc_number;
+      });
+      setDcByPackage(map);
+    } catch (error) {
+      setDcByPackage({});
+    }
+  };
+
   // Call fetchPackages once on component mount
  useEffect(() => {
   if (orders.length > 0) {
     fetchPackages();
+    fetchDeliveryChallans();
   }
 }, [orders]);
+
+  const handleGenerateDeliveryChallan = async (pkg: OrderPackage) => {
+    setGeneratingDcFor(pkg.id);
+    try {
+      const response = await axios.post("/api/delivery-challans", { order_package_id: pkg.id });
+      toast.success("Delivery Challan generated", { description: response.data?.dc_number });
+      await fetchDeliveryChallans();
+    } catch (error: any) {
+      toast.error("Error", {
+        description: error?.response?.data?.message || "Failed to generate Delivery Challan",
+      });
+    } finally {
+      setGeneratingDcFor(null);
+    }
+  };
+
+  const printDeliveryChallan = async (dcNumber: string) => {
+    try {
+      const response = await axios.post("/api/generate-delivery-challan-pdf", { dcNumber });
+      const printWindow = window.open("", "_blank");
+      if (printWindow) {
+        printWindow.document.write(response.data.html);
+        printWindow.document.close();
+        printWindow.focus();
+        setTimeout(() => printWindow.print(), 500);
+      }
+    } catch (error) {
+      toast.error("Error", { description: "Failed to generate Delivery Challan PDF." });
+    }
+  };
 
   // Print shipping label
  const printShippingLabel = (pkg: OrderPackage) => {
@@ -1619,6 +1670,23 @@ window.onload = async function () {
                 <Printer className="h-3 w-3" />
                 Print Label
               </Button>
+              {dcByPackage[String(pkg.id)] ? (
+                <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => printDeliveryChallan(dcByPackage[String(pkg.id)])}>
+                  <FileText className="h-3 w-3" />
+                  View Delivery Challan
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  disabled={generatingDcFor === pkg.id}
+                  onClick={() => handleGenerateDeliveryChallan(pkg)}
+                >
+                  <FileText className="h-3 w-3" />
+                  {generatingDcFor === pkg.id ? "Generating..." : "Generate Delivery Challan"}
+                </Button>
+              )}
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => markAsDelivered(pkg.id)}>
                 <CheckCircle className="h-3 w-3" />
                 Mark Delivered
@@ -1630,10 +1698,29 @@ window.onload = async function () {
             </>
           )}
           {pkg.status === "delivered" && (
-            <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => printShippingLabel(pkg)}>
-              <Printer className="h-3 w-3" />
-              Print Label
-            </Button>
+            <>
+              <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => printShippingLabel(pkg)}>
+                <Printer className="h-3 w-3" />
+                Print Label
+              </Button>
+              {dcByPackage[String(pkg.id)] ? (
+                <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => printDeliveryChallan(dcByPackage[String(pkg.id)])}>
+                  <FileText className="h-3 w-3" />
+                  View Delivery Challan
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  disabled={generatingDcFor === pkg.id}
+                  onClick={() => handleGenerateDeliveryChallan(pkg)}
+                >
+                  <FileText className="h-3 w-3" />
+                  {generatingDcFor === pkg.id ? "Generating..." : "Generate Delivery Challan"}
+                </Button>
+              )}
+            </>
           )}
         </div>
       </div>

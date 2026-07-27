@@ -1,6 +1,6 @@
 {
   "node_modules/canvg/lib/index.es.js": {
-    "file": "assets/index.es-18cacc55.js",
+    "file": "assets/index.es-7a585986.js",
     "imports": [
       "resources/js/main.tsx"
     ],
@@ -13,7 +13,7 @@
     "src": "node_modules/dompurify/dist/purify.es.mjs"
   },
   "resources/css/app.css": {
-    "file": "assets/app-de986915.css",
+    "file": "assets/app-f0625c81.css",
     "isEntry": true,
     "src": "resources/css/app.css"
   },
@@ -22,7 +22,7 @@
     "src": "resources/js/assets/logo.jpg"
   },
   "resources/js/main.css": {
-    "file": "assets/main-c4c7eead.css",
+    "file": "assets/main-4a298ff6.css",
     "src": "resources/js/main.css"
   },
   "resources/js/main.tsx": {
@@ -30,13 +30,13 @@
       "assets/logo-335fa37b.jpg"
     ],
     "css": [
-      "assets/main-c4c7eead.css"
+      "assets/main-4a298ff6.css"
     ],
     "dynamicImports": [
       "node_modules/dompurify/dist/purify.es.mjs",
       "node_modules/canvg/lib/index.es.js"
     ],
-    "file": "assets/main-3296a76b.js",
+    "file": "assets/main-00cd809a.js",
     "isEntry": true,
     "src": "resources/js/main.tsx"
   }

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
-import { Shield, UserPlus, Mail, ChevronRight, Trash2, Plus, ArrowUp, GripVertical, Info, Check, MapPin, User, Lock, ChevronDown, Cog, QrCode, Barcode } from "lucide-react";
+import { Shield, UserPlus, Mail, ChevronRight, Trash2, Plus, ArrowUp, GripVertical, Info, Check, MapPin, User, Lock, ChevronDown, Cog, QrCode, Barcode, Loader2 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
@@ -20,6 +20,15 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
+import countries from "world-countries";
+
+const callingCodeOptions = countries
+  .filter((c) => c.idd?.root)
+  .map((c) => {
+    const dialCode = `${c.idd.root.replace('+', '')}${c.idd.suffixes?.[0] ?? ''}`;
+    return { cca2: c.cca2, dialCode, label: `${c.name.common} (+${dialCode})` };
+  })
+  .sort((a, b) => a.label.localeCompare(b.label));
 
 const navigationItems = [
   { id: "profile", label: "Profile" },
@@ -141,6 +150,7 @@ const Settings = () => {
     currency: "",
 
     phone: "",
+    country_code: "",
     gstin: "",
     pan: "",
     address: "",
@@ -156,17 +166,24 @@ const Settings = () => {
     password: "",
     confirm_password: "",
   });
+  const [profileLoading, setProfileLoading] = useState(true);
 
   useEffect(() => {
     const fetchCompanyDetails = async () => {
       try {
-        const { data } = await axios.get("/api/profile");
+        const [{ data }, companyRes] = await Promise.all([
+          axios.get("/api/profile"),
+          // Company Name is shared org-wide via company_details, not the
+          // per-user users.company column, so it's kept in sync with
+          // whatever the Setup Wizard / this same field saves elsewhere.
+          axios.get("/api/company").catch(() => ({ data: null })),
+        ]);
 
         if (data) {
           setCompanyDetails({
             first_name: data.first_name || "",
             last_name: data.last_name || "",
-            company: data.company || "",
+            company: companyRes.data?.name || "",
 
             country: data.country || "",
             currency: data.currency || "",
@@ -175,6 +192,7 @@ const Settings = () => {
             pan: data.pan || "",
             address: data.address || "",
             phone: data.phone || "",
+            country_code: data.country_code || "",
             email: data.email || "",
 
             bank_account_name: data.bank_account_name || "",
@@ -196,6 +214,8 @@ const Settings = () => {
           description: error.response?.data?.message || error.message,
           variant: "destructive",
         });
+      } finally {
+        setProfileLoading(false);
       }
     };
 
@@ -204,10 +224,12 @@ const Settings = () => {
 
   const handleSaveCompany = async () => {
 
-   if (!/^\d{10}$/.test(companyDetails.phone.trim())) {
+   const isIndiaPhone = companyDetails.country_code.trim() === '91';
+   const phonePattern = isIndiaPhone ? /^\d{10}$/ : /^\d{7,15}$/;
+   if (!phonePattern.test(companyDetails.phone.trim())) {
   toast({
     title: "Invalid phone number",
-    description: "Phone number must be exactly 10 digits",
+    description: isIndiaPhone ? "Phone number must be exactly 10 digits" : "Phone number must be 7–15 digits",
     variant: "destructive",
   });
   return;
@@ -217,11 +239,11 @@ const Settings = () => {
       const payload = {
         first_name: companyDetails.first_name,
         last_name: companyDetails.last_name,
-        company: companyDetails.company,
         country: companyDetails.country,
         currency: companyDetails.currency,
 
         phone: companyDetails.phone,
+        country_code: companyDetails.country_code,
         gstin: companyDetails.gstin,
         pan: companyDetails.pan,
         address: companyDetails.address,
@@ -239,7 +261,12 @@ const Settings = () => {
         confirm_password: companyDetails.confirm_password,
       };
 
-      const { data } = await axios.post('/api/update-profile', payload);
+      const [{ data }] = await Promise.all([
+        axios.post('/api/update-profile', payload),
+        // Company Name is org-shared, saved separately so every teammate
+        // sees the same value (see CompanyDetailController's org scope).
+        axios.post('/api/company', { name: companyDetails.company }),
+      ]);
 
       toast({
         title: "Profile info saved",
@@ -250,12 +277,13 @@ const Settings = () => {
       setCompanyDetails({
         first_name: data.user.first_name || "",
         last_name: data.user.last_name || "",
-        company: data.user.company || "",
+        company: companyDetails.company,
         country: data.user.country || "",
         currency: data.user.currency || "",
 
         email: data.user.email || "",
         phone: data.user.phone || "",
+        country_code: data.user.country_code || "",
         gstin: data.user.gstin || "",
         pan: data.user.pan || "",
         address: data.user.address || "",
@@ -701,6 +729,8 @@ const Settings = () => {
         barcode_vibrate_on_scan: !!res.data.barcode_vibrate_on_scan,
         barcode_auto_redirect_on_scan: !!res.data.barcode_auto_redirect_on_scan,
       });
+      setDefaultSalesTax(res.data.default_sales_tax_rate_id || "");
+      setDefaultPurchaseTax(res.data.default_purchase_tax_rate_id || "");
     } catch (error) {
       // Non-managers can still view Settings' other tabs; a 403 here just
       // means General Settings shows its defaults instead of erroring out.
@@ -859,6 +889,7 @@ const Settings = () => {
     loadLocations();
     loadStorageBins();
     loadDefaultLocations();
+    loadTaxRates();
   }, []);
 
   // Location management functions
@@ -1072,15 +1103,28 @@ const Settings = () => {
     id: string;
     rate: string;
     name: string;
+    is_default?: boolean;
   }
 
-  const [taxes, setTaxes] = useState<TaxRate[]>([
-    { id: "1", rate: "20", name: "Sales Tax" }
-  ]);
+  const [taxes, setTaxes] = useState<TaxRate[]>([]);
+  const [taxesLoading, setTaxesLoading] = useState(false);
   const [newTaxRate, setNewTaxRate] = useState("");
   const [newTaxName, setNewTaxName] = useState("");
-  const [defaultSalesTax, setDefaultSalesTax] = useState("1");
-  const [defaultPurchaseTax, setDefaultPurchaseTax] = useState("1");
+  const [defaultSalesTax, setDefaultSalesTax] = useState("");
+  const [defaultPurchaseTax, setDefaultPurchaseTax] = useState("");
+  const [savingDefaultTaxes, setSavingDefaultTaxes] = useState(false);
+
+  const loadTaxRates = async () => {
+    setTaxesLoading(true);
+    try {
+      const res = await axios.get("/api/tax-rates");
+      setTaxes(Array.isArray(res.data?.data) ? res.data.data : []);
+    } catch (error) {
+      // non-fatal — section just shows empty until this succeeds
+    } finally {
+      setTaxesLoading(false);
+    }
+  };
 
   // Operations state (backed by /api/operations)
   interface Operation {
@@ -1471,30 +1515,65 @@ const Settings = () => {
     }
   };
 
-  const handleAddTax = () => {
-    if (newTaxRate.trim() && newTaxName.trim()) {
-      const newTax: TaxRate = {
-        id: Date.now().toString(),
-        rate: newTaxRate.trim(),
-        name: newTaxName.trim()
-      };
-      setTaxes([...taxes, newTax]);
+  const handleAddTax = async () => {
+    if (!newTaxRate.trim() || !newTaxName.trim()) return;
+
+    try {
+      const res = await axios.post("/api/tax-rates", {
+        name: newTaxName.trim(),
+        rate: Number(newTaxRate),
+        is_default: taxes.length === 0,
+      });
+      setTaxes([...taxes, res.data]);
       setNewTaxRate("");
       setNewTaxName("");
       toast({
         title: "Tax Added",
         description: `${newTaxRate}% - ${newTaxName} has been added`,
       });
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.response?.data?.message || "Failed to add tax rate",
+        variant: "destructive",
+      });
     }
   };
 
-  const handleDeleteTax = (id: string) => {
+  const handleDeleteTax = async (id: string) => {
     const tax = taxes.find(t => t.id === id);
-    setTaxes(taxes.filter(t => t.id !== id));
-    toast({
-      title: "Tax Removed",
-      description: `${tax?.rate}% - ${tax?.name} has been removed`,
-    });
+    try {
+      await axios.delete(`/api/tax-rates/${id}`);
+      setTaxes(taxes.filter(t => t.id !== id));
+      toast({
+        title: "Tax Removed",
+        description: `${tax?.rate}% - ${tax?.name} has been removed`,
+      });
+    } catch (error: any) {
+      toast({
+        title: error.response?.status === 409 ? "Cannot Delete Tax" : "Error",
+        description: error.response?.data?.message || "Failed to delete tax rate",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleSetDefaultTax = async (kind: "sales" | "purchase", taxRateId: string) => {
+    setSavingDefaultTaxes(true);
+    try {
+      const key = kind === "sales" ? "default_sales_tax_rate_id" : "default_purchase_tax_rate_id";
+      await axios.put("/api/organization-settings", { [key]: taxRateId });
+      if (kind === "sales") setDefaultSalesTax(taxRateId);
+      else setDefaultPurchaseTax(taxRateId);
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.response?.data?.message || "Failed to save default tax",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingDefaultTaxes(false);
+    }
   };
 
   const renderContent = () => {
@@ -1504,8 +1583,94 @@ const Settings = () => {
           <div className="space-y-6">
             <div>
               <h2 className="text-2xl font-semibold text-foreground mb-2">Tax rates</h2>
-              ...
+              <p className="text-muted-foreground">
+                Manage the tax rates used across Orders, Invoices, and Purchase Orders.
+              </p>
             </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Tax Rates</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {taxesLoading && <p className="text-sm text-muted-foreground">Loading...</p>}
+                {!taxesLoading && taxes.length === 0 && (
+                  <p className="text-sm text-muted-foreground">No tax rates yet — add one below.</p>
+                )}
+                {taxes.map((tax) => (
+                  <div key={tax.id} className="flex items-center justify-between rounded-md border px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{tax.name}</span>
+                      <span className="text-muted-foreground">{tax.rate}%</span>
+                      {tax.is_default && <Badge variant="outline">Default</Badge>}
+                    </div>
+                    <Button variant="ghost" size="icon" onClick={() => handleDeleteTax(tax.id)}>
+                      <Trash2 className="h-4 w-4 text-muted-foreground" />
+                    </Button>
+                  </div>
+                ))}
+
+                <div className="grid grid-cols-3 gap-3 items-end pt-2">
+                  <div className="space-y-2">
+                    <Label className="text-xs">Tax Name</Label>
+                    <Input value={newTaxName} onChange={(e) => setNewTaxName(e.target.value)} placeholder="GST" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs">Rate (%)</Label>
+                    <Input type="number" min={0} max={100} value={newTaxRate} onChange={(e) => setNewTaxRate(e.target.value)} />
+                  </div>
+                  <Button onClick={handleAddTax}>
+                    <Plus className="h-4 w-4 mr-1" /> Add Tax
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Defaults</CardTitle>
+              </CardHeader>
+              <CardContent className="grid grid-cols-2 gap-6">
+                <div className="space-y-2">
+                  <Label>Default Sales Tax</Label>
+                  <Select
+                    value={defaultSalesTax}
+                    onValueChange={(v) => handleSetDefaultTax("sales", v)}
+                    disabled={savingDefaultTaxes || taxes.length === 0}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a tax rate" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {taxes.map((tax) => (
+                        <SelectItem key={tax.id} value={tax.id}>
+                          {tax.name} ({tax.rate}%)
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Default Purchase Tax</Label>
+                  <Select
+                    value={defaultPurchaseTax}
+                    onValueChange={(v) => handleSetDefaultTax("purchase", v)}
+                    disabled={savingDefaultTaxes || taxes.length === 0}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a tax rate" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {taxes.map((tax) => (
+                        <SelectItem key={tax.id} value={tax.id}>
+                          {tax.name} ({tax.rate}%)
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </CardContent>
+            </Card>
           </div>
         );
 
@@ -3199,6 +3364,14 @@ const Settings = () => {
       }
 
       case "profile":
+        if (profileLoading) {
+          return (
+            <div className="flex items-center justify-center gap-2 py-24 text-muted-foreground">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              Loading profile...
+            </div>
+          );
+        }
         return (
           <div className="space-y-6">
 
@@ -3227,6 +3400,7 @@ const Settings = () => {
                     <Label>First Name </Label>
                     <Input
                       placeholder="Enter first name"
+                      autoComplete="given-name"
                       value={companyDetails.first_name}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3242,6 +3416,7 @@ const Settings = () => {
                     <Label>Last Name </Label>
                     <Input
                       placeholder="Enter last name"
+                      autoComplete="family-name"
                       value={companyDetails.last_name}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3257,6 +3432,7 @@ const Settings = () => {
                     <Label>Country </Label>
                     <Input
                       placeholder="Enter country"
+                      autoComplete="off"
                       value={companyDetails.country}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3272,6 +3448,7 @@ const Settings = () => {
                     <Label>Currency </Label>
                     <Input
                       placeholder="Enter currency"
+                      autoComplete="off"
                       value={companyDetails.currency}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3301,6 +3478,7 @@ const Settings = () => {
                     <Input
                       type="password"
                       placeholder="Enter current password"
+                      autoComplete="current-password"
                       value={companyDetails.current_password}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3317,6 +3495,7 @@ const Settings = () => {
                     <Input
                       type="password"
                       placeholder="Enter new password"
+                      autoComplete="new-password"
                       value={companyDetails.password}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3333,6 +3512,7 @@ const Settings = () => {
                     <Input
                       type="password"
                       placeholder="Confirm new password"
+                      autoComplete="new-password"
                       value={companyDetails.confirm_password}
                       onChange={(e) =>
                         setCompanyDetails({
@@ -3393,13 +3573,30 @@ const Settings = () => {
 
                   <div className="space-y-2">
                     <Label>Phone</Label>
-                    <Input
-                      placeholder="Enter phone number"
-                      value={companyDetails.phone}
-                      onChange={(e) =>
-                        setCompanyDetails({ ...companyDetails, phone: e.target.value })
-                      }
-                    />
+                    <div className="flex gap-2">
+                      <Select
+                        value={companyDetails.country_code}
+                        onValueChange={(v) => setCompanyDetails({ ...companyDetails, country_code: v })}
+                      >
+                        <SelectTrigger className="w-[45%]">
+                          <SelectValue placeholder="Code" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {callingCodeOptions.map((c) => (
+                            <SelectItem key={c.cca2} value={c.dialCode}>
+                              {c.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        placeholder="Enter phone number"
+                        value={companyDetails.phone}
+                        onChange={(e) =>
+                          setCompanyDetails({ ...companyDetails, phone: e.target.value.replace(/[^\d]/g, '') })
+                        }
+                      />
+                    </div>
                   </div>
 
                   <div className="space-y-2 col-span-2">

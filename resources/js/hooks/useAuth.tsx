@@ -13,11 +13,19 @@ interface Department {
   name: string;
 }
 
+interface Organization {
+  id: number;
+  name: string;
+  onboarding_completed_at: string | null;
+  base_currency?: string;
+}
+
 interface User {
   id: number;
   email: string;
    currency?: string;
   organization_id?: number;
+  organization?: Organization | null;
   role?: Role | null;
   permissions?: string[];
   departments?: Department[];
@@ -32,13 +40,14 @@ interface Session {
 interface AuthContextType {
   user: User | null;
   session: Session | null;
-  signUp: (email: string, password: string, first_name?: string, last_name?: string, company?: string,   phone?: string, country?: string, currency?: string) => Promise<any>;
+  signUp: (email: string, password: string, first_name?: string, last_name?: string, company?: string,   phone?: string, country?: string, currency?: string, country_code?: string) => Promise<any>;
   signIn: (email: string, password: string) => Promise<any>;
   signOut: () => Promise<void>;
   resetPassword: (email: string) => Promise<any>;
   signInWithGoogle: () => Promise<any>;
   loading: boolean;
   hasPermission: (key: string) => boolean;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -53,9 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
 
 
-  // Get logged in user on load
- useEffect(() => {
-  const checkAuth = async () => {
+  const refreshUser = async () => {
     try {
       const res = await axios.get('/api/check-session');
       if (res.data.logged_in) {
@@ -65,12 +72,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     } catch (err) {
       setUser(null);
-    } finally {
-      setLoading(false);
     }
   };
 
+  // Get logged in user on load
+ useEffect(() => {
+  const checkAuth = async () => {
+    await refreshUser();
+    setLoading(false);
+  };
+
   checkAuth();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
 }, []);
 
 
@@ -82,7 +95,8 @@ const signUp = async (
   company?: string,
    phone?: string,
    country?: string,
-  currency?: string
+  currency?: string,
+  country_code?: string
 ) => {
   try {
     await axios.get('/sanctum/csrf-cookie');
@@ -96,6 +110,7 @@ const signUp = async (
       phone,
       country,
       currency,
+      country_code,
     });
 
     setUser(res.data.user);
@@ -219,7 +234,7 @@ const resetPassword = async (email: string) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, signUp, signIn, signOut, resetPassword, signInWithGoogle, loading, hasPermission }}>
+    <AuthContext.Provider value={{ user, session, signUp, signIn, signOut, resetPassword, signInWithGoogle, loading, hasPermission, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

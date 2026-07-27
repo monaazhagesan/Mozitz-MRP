@@ -39,9 +39,17 @@ class Organization extends Model
         'barcode_beep_on_scan',
         'barcode_vibrate_on_scan',
         'barcode_auto_redirect_on_scan',
+        'financial_year_start_month',
+        'base_currency',
+        'date_format',
+        'default_sales_tax_rate_id',
+        'default_purchase_tax_rate_id',
+        'onboarding_completed_at',
     ];
 
     protected $casts = [
+        'financial_year_start_month' => 'integer',
+        'onboarding_completed_at' => 'datetime',
         'low_stock_threshold' => 'decimal:2',
         'critical_stock_threshold' => 'decimal:2',
         'low_stock_alerts_enabled' => 'boolean',
@@ -81,5 +89,20 @@ class Organization extends Model
     public function defaultPurchasesLocation()
     {
         return $this->belongsTo(Location::class, 'default_purchases_location_id');
+    }
+
+    public function taxRates()
+    {
+        return $this->hasMany(TaxRate::class);
+    }
+
+    public function defaultSalesTaxRate()
+    {
+        return $this->belongsTo(TaxRate::class, 'default_sales_tax_rate_id');
+    }
+
+    public function defaultPurchaseTaxRate()
+    {
+        return $this->belongsTo(TaxRate::class, 'default_purchase_tax_rate_id');
     }
 }

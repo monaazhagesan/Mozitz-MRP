@@ -14,6 +14,10 @@ const ProtectedRoute = ({ children, requiredPermission }: ProtectedRouteProps) =
   const { toast } = useToast();
 
   const forbidden = !!user && !!requiredPermission && !hasPermission(requiredPermission);
+  const setupDone = !!user?.organization?.onboarding_completed_at;
+  const onSetupPage = window.location.pathname === '/setup';
+  const needsSetupRedirect = !!user && !setupDone && !onSetupPage;
+  const shouldLeaveSetupPage = !!user && setupDone && onSetupPage;
 
   useEffect(() => {
     if (!loading && !user) {
@@ -27,9 +31,17 @@ const ProtectedRoute = ({ children, requiredPermission }: ProtectedRouteProps) =
         variant: "destructive",
       });
       navigate('/');
+      return;
+    }
+    if (!loading && needsSetupRedirect) {
+      navigate('/setup');
+      return;
+    }
+    if (!loading && shouldLeaveSetupPage) {
+      navigate('/');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loading, forbidden, navigate]);
+  }, [user, loading, forbidden, needsSetupRedirect, shouldLeaveSetupPage, navigate]);
 
   if (loading) {
     return (
@@ -39,7 +51,7 @@ const ProtectedRoute = ({ children, requiredPermission }: ProtectedRouteProps) =
     );
   }
 
-  if (!user || forbidden) {
+  if (!user || forbidden || needsSetupRedirect || shouldLeaveSetupPage) {
     return null;
   }
 

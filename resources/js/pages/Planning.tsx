@@ -312,7 +312,7 @@ const handleOpenJobDialog = async () => {
   // Helper function to calculate pending job quantity for an order
   const calculatePendingJobQty = (order: any) => {
     const productItems = Array.isArray(order.items)
-      ? order.items.filter((item: any) => item.itemType === "Product")
+      ? order.items.filter((item: any) => ["Product", "Manufacturing Component (MC)"].includes(item.itemType))
       : [];
     const orderQty = productItems.reduce((sum: number, item: any) =>
       sum + (parseFloat(item.quantityOrdered) || 0), 0
@@ -608,7 +608,7 @@ const handleOpenJobDialog = async () => {
   const handleSelectOrder = (order: any) => {
     // Filter for product items only (not materials or components)
     const productItems = Array.isArray(order.items)
-      ? order.items.filter((item: any) => item.itemType === "Product")
+      ? order.items.filter((item: any) => ["Product", "Manufacturing Component (MC)"].includes(item.itemType))
       : [];
 
     if (productItems.length === 0) {
@@ -2143,7 +2143,7 @@ const handleFindJobs = useCallback(
                           const order = orders.find((o: any) => o.id === job.orderId);
                           if (order) {
                             const productItems = Array.isArray(order.items)
-                              ? order.items.filter((item: any) => item.itemType === "Product")
+                              ? order.items.filter((item: any) => ["Product", "Manufacturing Component (MC)"].includes(item.itemType))
                               : [];
                             const orderQty = productItems.reduce((sum: number, item: any) =>
                               sum + (parseFloat(item.quantityOrdered) || 0), 0

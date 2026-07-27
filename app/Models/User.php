@@ -25,6 +25,7 @@ class User extends Authenticatable
          'currency',
 
          'phone',
+    'country_code',
     'gstin',
     'pan',
     'address',

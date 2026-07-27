@@ -47,6 +47,11 @@ class OrganizationSettingsController extends Controller
             'barcode_beep_on_scan' => 'sometimes|boolean',
             'barcode_vibrate_on_scan' => 'sometimes|boolean',
             'barcode_auto_redirect_on_scan' => 'sometimes|boolean',
+            'financial_year_start_month' => 'nullable|integer|min:1|max:12',
+            'base_currency' => 'nullable|string|max:10',
+            'date_format' => 'nullable|string|in:DD/MM/YYYY,MM/DD/YYYY,YYYY-MM-DD',
+            'default_sales_tax_rate_id' => 'nullable|string|exists:tax_rates,id',
+            'default_purchase_tax_rate_id' => 'nullable|string|exists:tax_rates,id',
         ]);
 
         $organization->update($data);

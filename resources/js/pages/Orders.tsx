@@ -2,6 +2,7 @@ import Layout from "@/components/Layout";
 import RFQForm from "@/components/RFQForm";
 import POForm from "@/components/POForm";
 import OrderPackagesTab from "@/components/orders/OrderPackagesTab";
+import DeliveryChallanTab from "@/components/orders/DeliveryChallanTab";
 import { RefundDialog } from "@/components/orders/RefundDialog";
 import { RefundsTab } from "@/components/orders/RefundsTab";
 import { Badge } from "@/components/ui/badge";
@@ -46,7 +47,9 @@ import {
   Eye,
   Factory,
   FileSpreadsheet,
+  FileText,
   Filter,
+  Receipt,
   LayoutDashboard,
   Loader2,
   MapPin,
@@ -214,7 +217,9 @@ type OrderWorkspaceView =
   | "validation"
   | "purchase"
   | "excess"
-  | "dashboard";
+  | "dashboard"
+  | "packages"
+  | "delivery-challan";
 
 type MainTab = "orders" | "packages" | "refunds";
 type ValidationState = "available" | "partial" | "purchase" | "produce" | "missing";
@@ -224,6 +229,8 @@ const ORDER_VIEWS: Array<{ id: OrderWorkspaceView; label: string; icon: any; cou
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "new", label: "New Order", icon: Plus },
   { id: "orders", label: "All Orders", icon: ShoppingCart, countKey: "orders" },
+  { id: "packages", label: "Packages", icon: Package },
+  { id: "delivery-challan", label: "Delivery Challan", icon: FileText },
 ];
 
 const initialOrderState = {
@@ -268,6 +275,14 @@ const getDefaultItemType = (orderType: string) => {
 
 const normalizeItemType = (value?: string | null) => {
   const type = normalizeText(value);
+  // Checked before the generic "component"/"material" substring matches
+  // below: "Manufacturing Component (MC)" contains the substring
+  // "component" and would otherwise be misread as the purchased
+  // "Component" bucket instead of manufactured; likewise "Consumable"
+  // must resolve to the purchased "Material" bucket even though it
+  // doesn't contain "material" at all.
+  if (type.includes("manufacturing component") || type.includes("(mc)")) return "Product";
+  if (type.includes("consumable")) return "Material";
   if (type.includes("product")) return "Product";
   if (type.includes("component")) return "Component";
   if (type.includes("material")) return "Material";
@@ -280,7 +295,7 @@ const Orders = () => {
   const location = useLocation();
 
   const [mainTab, setMainTab] = useState<MainTab>("orders");
-  const [workspaceView, setWorkspaceView] = useState<OrderWorkspaceView>("new");
+  const [workspaceView, setWorkspaceView] = useState<OrderWorkspaceView>("dashboard");
   const [orders, setOrders] = useState<any[]>([]);
   // Distinguishes "orders haven't been fetched yet" from "fetched and there
   // genuinely are none" — without it, the dashboard's stat cards and Order
@@ -1696,6 +1711,15 @@ useEffect(() => {
     shortages: IngredientShortage[];
     productionState: "done" | "partially-completed" | "in-progress" | "not-started" | "blocked" | "make" | "na";
     jobs: any[];
+    // Backend-computed Make/Buy readiness matrix (OrderProductionPlanService)
+    // — a planning-stage view, distinct from productionState above which
+    // tracks live job execution progress.
+    fgStockStatus: string;
+    rmStockStatus: string;
+    productionPlanStatus: string;
+    ingredientsPlanStatus: string;
+    planRecommendation: string;
+    planLineBreakdown: any[];
   };
 
   const [dashboardOrderTab, setDashboardOrderTab] = useState<"open" | "done">("open");
@@ -1759,6 +1783,15 @@ useEffect(() => {
 
             const orderJobs = jobsByOrder.get(order.order_no) || [];
 
+            const planFields = {
+              fgStockStatus: order.fg_stock_status ?? "Not Applicable",
+              rmStockStatus: order.rm_stock_status ?? "Not Applicable",
+              productionPlanStatus: order.production_plan_status ?? "Ready",
+              ingredientsPlanStatus: order.ingredients_plan_status ?? "Not Applicable",
+              planRecommendation: order.plan_recommendation ?? "",
+              planLineBreakdown: Array.isArray(order.plan_line_breakdown) ? order.plan_line_breakdown : [],
+            };
+
             if (productLines.length === 0) {
               return {
                 order,
@@ -1769,6 +1802,7 @@ useEffect(() => {
                 shortages: [],
                 productionState: "na",
                 jobs: orderJobs,
+                ...planFields,
               } as OrderStatusRow;
             }
 
@@ -1882,6 +1916,7 @@ useEffect(() => {
               shortages,
               productionState,
               jobs: orderJobs,
+              ...planFields,
             } as OrderStatusRow;
           });
 
@@ -2850,7 +2885,7 @@ useEffect(() => {
               key={view.id}
               type="button"
               onClick={() => {
-                setMainTab("orders");
+                setMainTab(view.id === "packages" ? "packages" : "orders");
                 setWorkspaceView(view.id);
               }}
               className={cn(
@@ -2868,6 +2903,14 @@ useEffect(() => {
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={() => navigate("/accounting/invoices")}
+          className="flex min-w-fit items-center gap-3 rounded-md border border-transparent bg-transparent px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground lg:w-full"
+        >
+          <Receipt className="h-4 w-4" />
+          <span className="flex-1 whitespace-nowrap">Invoices</span>
+        </button>
       </div>
     </aside>
   );
@@ -3025,9 +3068,11 @@ useEffect(() => {
                   const assessment = getLineAssessment(item);
 
                   const filteredInventory = safeInventoryItems.filter((inv: any) => {
-                    if (item.itemType === "Material") return inv.itemCode.startsWith("MAT");
-                    if (item.itemType === "Product") return inv.itemCode.startsWith("PRD");
-                    if (item.itemType === "Component") return inv.itemCode.startsWith("CMP"); // adjust if needed
+                    const code = inv.itemCode || "";
+                    if (item.itemType === "Material" || item.itemType === "Raw Material (RM)") return code.startsWith("MAT") || code.startsWith("RM");
+                    if (item.itemType === "Product" || item.itemType === "Manufacturing Component (MC)") return code.startsWith("PRD") || code.startsWith("MC");
+                    if (item.itemType === "Component") return code.startsWith("CMP"); // adjust if needed
+                    if (item.itemType === "Consumable") return code.startsWith("CON");
                     return true;
                   });
 
@@ -3172,10 +3217,10 @@ useEffect(() => {
             </Table>
           </div>
 
-          {lineItems.some((item) => item.itemType === "Product" && item.itemCode) && (
+          {lineItems.some((item) => ["Product", "Manufacturing Component (MC)"].includes(item.itemType) && item.itemCode) && (
             <div className="space-y-4 border-t px-5 py-5">
               {lineItems
-                .filter((item) => item.itemType === "Product" && item.itemCode)
+                .filter((item) => ["Product", "Manufacturing Component (MC)"].includes(item.itemType) && item.itemCode)
                 .map((item) => (
                   <div key={`${item.id}-bom`} className="rounded-md border bg-background">
                     <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
@@ -4769,6 +4814,125 @@ useEffect(() => {
           }
         };
 
+        // ---- Make/Buy readiness matrix (OrderProductionPlanService) ----
+        // Planning-stage view computed server-side from BOM/Routing/stock —
+        // distinct from salesState/ingredientsState/productionState above,
+        // which stay untouched.
+        const planClickableBadge = (row: OrderStatusRow, content: JSX.Element) => (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" className="cursor-pointer">
+                {content}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-auto">
+              {planDetail(row)}
+            </PopoverContent>
+          </Popover>
+        );
+
+        const planDetail = (row: OrderStatusRow) => (
+          <div className="space-y-2 text-xs max-w-sm">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {row.order.order_no} — production plan
+            </p>
+            {row.planLineBreakdown.length === 0 ? (
+              <p className="text-muted-foreground">No manufactured items on this order.</p>
+            ) : (
+              row.planLineBreakdown.map((line: any) => (
+                <div key={line.item_code} className="space-y-1 border-b pb-2 last:border-0 last:pb-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-foreground">{line.item_code}</div>
+                      <div className="text-muted-foreground">{line.item_name}</div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div>Ordered: <span className="font-medium text-foreground">{line.ordered_qty}</span></div>
+                      <div>FG available: <span className="font-medium text-foreground">{line.fg_available}</span></div>
+                      {Number(line.open_production_qty) > 0 && (
+                        <div>In production: <span className="font-medium text-foreground">{line.open_production_qty}</span></div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-muted-foreground">
+                    {line.production_status} · {line.ingredients_status} · {line.recommendation}
+                  </div>
+                  {Array.isArray(line.rm_shortages) && line.rm_shortages.length > 0 && (
+                    <div className="space-y-0.5">
+                      {line.rm_shortages.map((s: any) => (
+                        <div key={s.component} className="flex items-center justify-between text-destructive">
+                          <span>{s.component}</span>
+                          <span>Short {s.shortage}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        );
+
+        const fgStockBadge = (row: OrderStatusRow) => {
+          switch (row.fgStockStatus) {
+            case "Sufficient":
+              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>);
+            case "Partial":
+              return planClickableBadge(row, <Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Partial</Badge>);
+            case "Shortage":
+              return planClickableBadge(row, <Badge variant="destructive">Shortage</Badge>);
+            case "No BOM Available":
+              return planClickableBadge(row, <Badge variant="destructive">No BOM Available</Badge>);
+            case "No Routing Available":
+              return planClickableBadge(row, <Badge variant="destructive">No Routing Available</Badge>);
+            case "Manufactured Item + No BOM + No Routing":
+              return planClickableBadge(row, <Badge variant="destructive">No BOM + No Routing</Badge>);
+            default:
+              return <span className="text-xs text-muted-foreground">N/A</span>;
+          }
+        };
+
+        const rmStockBadge = (row: OrderStatusRow) => {
+          switch (row.rmStockStatus) {
+            case "Sufficient":
+              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>);
+            case "Shortage":
+              return planClickableBadge(row, <Badge variant="destructive">Shortage</Badge>);
+            default:
+              return <span className="text-xs text-muted-foreground">N/A</span>;
+          }
+        };
+
+        const productionPlanBadge = (row: OrderStatusRow) => {
+          switch (row.productionPlanStatus) {
+            case "Ready":
+              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Ready</Badge>);
+            case "Make":
+            case "Make (Balance Qty)":
+              return planClickableBadge(row, <Badge className="bg-blue-500/15 text-blue-600 border-blue-500/30 hover:bg-blue-500/15">{row.productionPlanStatus}</Badge>);
+            case "Make & Buy":
+            case "Make & Buy (Balance Qty)":
+              return planClickableBadge(row, <Badge className="bg-orange-500/15 text-orange-600 border-orange-500/30 hover:bg-orange-500/15">{row.productionPlanStatus}</Badge>);
+            case "BOM Missing":
+            case "Routing Missing":
+            case "Setup Required":
+              return planClickableBadge(row, <Badge variant="destructive">{row.productionPlanStatus}</Badge>);
+            default:
+              return <span className="text-xs text-muted-foreground">—</span>;
+          }
+        };
+
+        const ingredientsPlanBadge = (row: OrderStatusRow) => {
+          switch (row.ingredientsPlanStatus) {
+            case "Ready":
+              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Ready</Badge>);
+            case "Buy Required":
+              return planClickableBadge(row, <Badge variant="destructive">Buy Required</Badge>);
+            default:
+              return <span className="text-xs text-muted-foreground">Not applicable</span>;
+          }
+        };
+
         const filteredStatusRows = orderStatusRows.filter((row) =>
           dashboardOrderTab === "done" ? row.productionState === "done" : row.productionState !== "done"
         );
@@ -4811,12 +4975,17 @@ useEffect(() => {
                     <TableHead>Sales items</TableHead>
                     <TableHead>Ingredients</TableHead>
                     <TableHead>Production</TableHead>
+                    <TableHead>Finished Goods Stock</TableHead>
+                    <TableHead>Raw Material Stock</TableHead>
+                    <TableHead>Production Plan</TableHead>
+                    <TableHead>Ingredients Status</TableHead>
+                    <TableHead>Recommendation</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {ordersLoading && (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Loading orders…
@@ -4826,7 +4995,7 @@ useEffect(() => {
                   )}
                   {!ordersLoading && computingOrderStatus && orderStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Checking stock, ingredients, and production status…
@@ -4836,7 +5005,7 @@ useEffect(() => {
                   )}
                   {!ordersLoading && !computingOrderStatus && filteredStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={8} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
                         No {dashboardOrderTab === "done" ? "completed" : "open"} orders.
                       </TableCell>
                     </TableRow>
@@ -4858,6 +5027,11 @@ useEffect(() => {
                       <TableCell>{salesBadge(row.salesState, row.order)}</TableCell>
                       <TableCell>{ingredientsBadge(row)}</TableCell>
                       <TableCell>{productionBadge(row)}</TableCell>
+                      <TableCell>{fgStockBadge(row)}</TableCell>
+                      <TableCell>{rmStockBadge(row)}</TableCell>
+                      <TableCell>{productionPlanBadge(row)}</TableCell>
+                      <TableCell>{ingredientsPlanBadge(row)}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-[220px]">{row.planRecommendation || "-"}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -4887,6 +5061,8 @@ useEffect(() => {
         return renderExcessProduction();
       case "dashboard":
         return renderDashboard();
+      case "delivery-challan":
+        return <DeliveryChallanTab />;
       default:
         return null;
     }
@@ -4907,8 +5083,6 @@ useEffect(() => {
               <Tabs value={mainTab} onValueChange={(value) => setMainTab(value as MainTab)}>
                 <TabsList>
                   <TabsTrigger value="orders">Orders</TabsTrigger>
-                  <TabsTrigger value="packages">Packages</TabsTrigger>
-
                 </TabsList>
               </Tabs>
             </div>

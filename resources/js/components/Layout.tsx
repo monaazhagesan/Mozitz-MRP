@@ -1,5 +1,6 @@
 import { ReactNode, useState, useRef, useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
+import axios from "axios";
 import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import logo from "@/assets/logo.jpg";
@@ -68,6 +69,18 @@ const Layout = ({ children }: LayoutProps) => {
   const { signOut, user, loading } = useAuth();
   const [activeViewTab, setActiveViewTab] = useState("Overview");
 
+  // Same org-shared source Settings > Profile's "Company Name" field reads
+  // from/saves to (see CompanyDetailController) — kept in sync here instead
+  // of the "MOZITZSOFTECH" string this dropdown used to hardcode.
+  const [companyName, setCompanyName] = useState("");
+  useEffect(() => {
+    if (!user) return;
+    axios
+      .get("/api/company")
+      .then(({ data }) => setCompanyName(data?.name || ""))
+      .catch(() => {});
+  }, [user]);
+
   if (loading) {
     return (
       <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100vh", fontFamily: "sans-serif", color: "#6b7280" }}>
@@ -85,9 +98,7 @@ const Layout = ({ children }: LayoutProps) => {
         { name: "Vendors", href: "/purchase/vendors", icon: Building2 },
         { name: "Orders", href: "/orders", icon: ShoppingCart },
         { name: "Invoices", href: "/accounting/invoices", icon: FileText },
-        { name: "Ledger", href: "/accounting/ledger", icon: FileText },
         { name: "Credit Notes", href: "/accounting/credit-notes", icon: FileOutput },
-        { name: "Tax Configuration", href: "/tax-configuration", icon: Calculator },
         { name: "AI Insights", href: "/accounting/ai-insights", icon: Brain },
       ],
     },
@@ -400,7 +411,7 @@ const Layout = ({ children }: LayoutProps) => {
           </Link>
 
           {/* Nav links */}
-          <nav className="lyt-nav-links" aria-label="Main navigation">
+          <nav className="lyt-nav-links" aria-label="Main navigation" data-tour="sidebar-nav">
             {/* Dashboard link */}
             <Link
               to="/"
@@ -465,6 +476,7 @@ const Layout = ({ children }: LayoutProps) => {
                 className="lyt-user-trigger"
                 onClick={() => userDropdown.setOpen(o => !o)}
                 aria-label="User menu"
+                data-tour="user-menu"
               >
                 <div className="lyt-avatar">{initials}</div>
                 <ChevronDown size={14} color="#9ca3af" />
@@ -473,13 +485,13 @@ const Layout = ({ children }: LayoutProps) => {
               {userDropdown.open && (
                 <div className="lyt-dropdown">
                   <div className="lyt-dropdown-header">
-                    <p className="lyt-dropdown-title">MOZITZSOFTECH</p>
+                    <p className="lyt-dropdown-title">{companyName || user?.organization?.name || "Your Company"}</p>
                     <p className="lyt-dropdown-sub">{user?.email?.split("@")[0] || "vignesh waran"}</p>
                   </div>
                   <div style={{ padding: "4px" }}>
-                    <a className="lyt-dropdown-item" href="#">
+                    <Link className="lyt-dropdown-item" to="/settings?section=profile" onClick={() => userDropdown.setOpen(false)}>
                       <Building2 size={14} /> Account
-                    </a>
+                    </Link>
                     <Link className="lyt-dropdown-item" to="/settings" onClick={() => userDropdown.setOpen(false)}>
                       <Settings size={14} /> Settings
                     </Link>

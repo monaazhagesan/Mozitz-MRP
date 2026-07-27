@@ -268,6 +268,16 @@ class InvoiceController extends Controller
 
             $invoice->updateStatus();
 
+            // If this invoice was created from a Delivery Challan's
+            // "Create Invoice" prefill flow, link the two now that the
+            // invoice is actually saved (not just previewed) — flips
+            // that DC's action from "Create Invoice" to "View Invoice".
+            if ($request->filled('delivery_challan_id')) {
+                \App\Models\DeliveryChallan::where('id', $request->delivery_challan_id)
+                    ->where('user_id', Auth::id())
+                    ->update(['invoice_number' => $invoice->invoice_number]);
+            }
+
             DB::commit();
 
             return response()->json($invoice->load('items'), 201);
