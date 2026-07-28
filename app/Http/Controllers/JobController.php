@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use App\Models\InventoryStock;
 use App\Models\MoveTransaction;
+use App\Models\BomHeader;
 use App\Services\JobProductionSyncService;
 
 class JobController extends Controller
@@ -239,6 +240,23 @@ if ($existingJob) {
         'success' => false,
         'message' => 'Job already exists for this user'
     ], 409);
+}
+
+// A job may only be created against a BOM that's actually Active — Draft
+// (still being prepared) and Inactive (a retired prior revision) are
+// both off-limits for production planning/job creation. Jobs with no
+// bom_id at all (fully manual/non-standard) are unaffected.
+if (!empty($request->bom_id)) {
+    $bom = BomHeader::find($request->bom_id);
+    if (!$bom || $bom->status !== 'Active') {
+        DB::rollBack();
+        return response()->json([
+            'success' => false,
+            'message' => $bom
+                ? "Cannot create a job against a {$bom->status} BOM. Only an Active BOM can be used for production."
+                : 'The referenced BOM could not be found.',
+        ], 422);
+    }
 }
 
             // 1. CREATE JOB HEADER

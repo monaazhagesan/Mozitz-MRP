@@ -126,8 +126,11 @@ Route::post('/vendor-quotations/{id}/select', [VendorQuotationController::class,
 
 
 Route::get('/inventory-stock', [InventoryStockController::class, 'index']);
+Route::get('/inventory-stock/export', [InventoryStockController::class, 'export']);
+Route::get('/inventory-stock/sample-template', [InventoryStockController::class, 'sampleTemplate']);
 Route::get('/inventory-stock/{id}', [InventoryStockController::class, 'show']);
 Route::post('/inventory-stock', [InventoryStockController::class, 'store']);
+Route::post('/inventory-stock/import', [InventoryStockController::class, 'import']);
 Route::put('/inventory-stock/{id}', [InventoryStockController::class, 'update']);
 Route::delete('/inventory-stock/{id}', [InventoryStockController::class, 'destroy']);
 Route::post('/inventory-stock/allocate', [InventoryStockController::class, 'allocate']);
@@ -154,8 +157,12 @@ Route::post('/bom-deletion-logs', [BomDeletionLogController::class, 'store']);
 Route::post('/bom-components/delete-by-bom', [BomComponentController::class, 'deleteByBomId']);
 Route::get('/bom-headers', [BomHeaderController::class, 'index']);
 Route::get('/bom-headers/by-item-code', [BomHeaderController::class, 'getByItemCode']);
+Route::get('/bom-headers/export', [BomHeaderController::class, 'export']);
+Route::get('/bom-headers/sample-template', [BomHeaderController::class, 'sampleTemplate']);
 Route::get('/bom-headers/{id}', [BomHeaderController::class, 'show']);
 Route::post('/bom-headers', [BomHeaderController::class, 'store']);
+Route::post('/bom-headers/import', [BomHeaderController::class, 'import']);
+Route::post('/bom-headers/import-enterprise', [BomHeaderController::class, 'importEnterprise']);
 Route::post('/bom-headers/{id}/activate', [BomHeaderController::class, 'activate']);
 Route::delete('/bom-headers/{id}', [BomHeaderController::class, 'destroy']); // Delete BOM header by ID
 Route::put('/bom-headers/{id}', [BomHeaderController::class, 'update']);

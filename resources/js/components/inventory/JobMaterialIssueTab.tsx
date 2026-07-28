@@ -12,6 +12,7 @@ import { Plus, Search, FileText, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import axios from "axios";
+import { explodeBomToMaterials } from "@/lib/bomExplosion";
 
 interface MaterialIssueHistoryItem {
   id: string;
@@ -150,21 +151,20 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
       const jobQty = Number(foundJob.start) || 1;
       const assembly = foundJob.assembly;
 
+      // Fully exploded down to leaf Raw Material/Consumable requirements —
+      // a multi-level assembly's direct components are often themselves
+      // Manufacturing Components with their own BOM, so a flat one-level
+      // fetch here would only ever show those MCs and never the actual
+      // materials to issue against the job.
       let components: any[] = [];
       if (assembly) {
-        const bomRes = await axios.get("/api/bom-headers/by-item-code", {
-          params: { item_code: assembly },
-        });
-        const headers = bomRes.data?.data || [];
-        const activeHeader =
-          headers.find((h: any) => (h.status || "").toLowerCase() === "active") || headers[0];
-
-        if (activeHeader) {
-          const compRes = await axios.get("/api/bom-components", {
-            params: { bom_id: activeHeader.id },
-          });
-          components = compRes.data || [];
-        }
+        const materials = await explodeBomToMaterials(assembly);
+        components = materials.map((m) => ({
+          component: m.component,
+          description: m.description,
+          uom: m.uom,
+          quantity: m.quantityPerUnit,
+        }));
       }
 
       setJob({

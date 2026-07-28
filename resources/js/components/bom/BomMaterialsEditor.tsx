@@ -47,6 +47,7 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
       quantity: materialPick.quantity,
       scrap_percent: materialPick.scrap_percent,
       stock: stock[item.item_code] ?? 0,
+      item_type: item.item_type ?? null,
     }]);
     setMaterialPick({ code: "", quantity: 1, scrap_percent: 0 });
   };

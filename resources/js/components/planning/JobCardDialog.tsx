@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Search, Check, X, Plus, Trash2, CheckCircle2, CircleAlert } from "lucide-react";
 import axios from "axios";
+import { explodeBomWithSubAssemblies } from "@/lib/bomExplosion";
 import {
   Command,
   CommandEmpty,
@@ -614,14 +615,20 @@ setJobData((prev) => ({
   bomId: bomHeader.id,
 }));
 
-      // 3. Fetch components
-      const compRes = await axios.get("/api/bom-components", {
-        params: {
-          bom_id: bomHeader.id,
-        },
-      });
-
-      const components = compRes.data || [];
+      // 3. Fetch components — fully exploded down to leaf Raw
+      // Material/Consumable requirements, not just this item's direct BOM
+      // rows. A multi-level product's direct components are often
+      // themselves Manufacturing Components with their own BOM (e.g.
+      // PRD-001 -> MC-002 -> RM-010/RM-011/CM-001); explodeBomWithSubAssemblies
+      // recurses through every such sub-assembly so the raw materials
+      // actually needed to build the job show up here too, instead of
+      // stopping at the first level — but unlike a fully-collapsed
+      // explosion, it also keeps each MC itself as its own informational
+      // row (isSubAssembly: true) so the display shows which sub-assembly
+      // each material belongs to. Only the non-subassembly rows are real
+      // materials and get sent to reserveComponents on job creation (see
+      // handleCreateJob below) — an MC itself is never reserved as stock.
+      const explodedMaterials = await explodeBomWithSubAssemblies(itemCode);
 
       // NOTE: `quantity` here is the per-assembly BOM figure, NOT scaled by
       // job quantity. This is what gets sent to the backend as component.qty
@@ -630,25 +637,22 @@ setJobData((prev) => ({
       // edited relative to BOM load — the scaled "Required" figure belongs
       // on the Quantities tab (bomQuantities), which recalculates live as
       // job quantity changes.
-      const mappedComponents = components.map((comp: any, index: number) => {
-        const perAssembly = Number(comp.quantity || 1);
-
-        return {
-          id: comp.id || index + 1,
-          itemSeq: comp.item_seq || index + 1,
-          operationSeq: comp.operation_seq || 10,
-          component: comp.component,
-          description: comp.description,
-          quantity: perAssembly,
-          uom: comp.uom || "EA",
-          status: "Available",
-        };
-      });
+      const mappedComponents = explodedMaterials.map((m, index) => ({
+        id: index + 1,
+        itemSeq: (index + 1) * 10,
+        operationSeq: 10,
+        component: m.component,
+        description: m.description,
+        quantity: m.quantityPerUnit,
+        uom: m.uom || "EA",
+        status: m.isSubAssembly ? "Sub-Assembly" : "Available",
+        isSubAssembly: m.isSubAssembly,
+      }));
 
       setBomItems(mappedComponents);
 
-      // 4. Fetch inventory stock for components
-      const componentCodes = components.map((c: any) => c.component);
+      // 4. Fetch inventory stock for the exploded materials
+      const componentCodes = explodedMaterials.map((m) => m.component);
 
       const invRes = await axios.get("/api/inventory-stock", {
         params: {
@@ -663,13 +667,13 @@ setJobData((prev) => ({
     invRes.data?.results ||
     [];
 
-      const quantitiesData = components.map((comp: any) => {
+      const quantitiesData = explodedMaterials.map((m) => {
         const inventory = inventoryData.find((inv: any) => {
   const code = inv.item_code || inv.itemCode;
-  return code === comp.component;
+  return code === m.component;
 });
 
-        const perAssembly = Number(comp.quantity || 1);
+        const perAssembly = m.quantityPerUnit;
         const required = perAssembly * quantity;
         const onHand =
   inventory?.quantityOnHand ??
@@ -679,16 +683,17 @@ setJobData((prev) => ({
   0;
 
         return {
-          component: comp.component,
-          uom: comp.uom || "EA",
-          basisType: comp.basis || "Item",
+          component: m.component,
+          uom: m.uom || "EA",
+          basisType: m.isSubAssembly ? "Sub-Assembly" : (m.basis || "Item"),
           perAssembly,
           inverseUsage: perAssembly ? (1 / perAssembly).toFixed(4) : "0",
-          yield: comp.yield || 100,
+          yield: m.yieldPercent || 100,
           required,
           issued: 0,
           open: required,
           onHand,
+          isSubAssembly: m.isSubAssembly,
         };
       });
 
@@ -801,10 +806,12 @@ const checkAndLoadBom = async (code: string) => {
     return;
   }
 
+  // bomItems includes sub-assembly (MC) rows purely for display — only
+  // the actual materials should ever be reserved as stock for this job.
   onCreateJob(
     jobData,
     operations,
-    bomItems,
+    bomItems.filter((item: any) => !item.isSubAssembly),
     jobSplits,
     moveQuantities
   );

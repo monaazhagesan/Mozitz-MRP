@@ -15,8 +15,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Search, Plus, ChevronRight, ChevronDown, Trash2, Package,
   Boxes, Layers, Component as CompIcon, AlertTriangle, CheckCircle2, X,
-  ShieldCheck, Lock, History, ArrowRight,
+  ShieldCheck, Lock, History, ArrowRight, Download, Upload,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import { useToast } from "@/hooks/use-toast";
 import axios from "axios";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
@@ -50,6 +51,25 @@ type BomComponentRow = {
   type: string;
   item_seq: number;
   scrap_percent?: number;
+};
+type BomImportIssue = {
+  row: number;
+  item_name: string;
+  messages?: string[];
+  action?: "skipped" | "updated" | "created_new";
+};
+type BomImportResult = {
+  total: number;
+  imported: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: BomImportIssue[];
+  duplicates: BomImportIssue[];
+};
+type EnterpriseImportResult = {
+  items: BomImportResult;
+  boms: BomImportResult;
 };
 type StockMap = Record<string, number>;
 type TreeNode = {
@@ -125,6 +145,20 @@ export default function BOM() {
   const [bomModalOpen, setBomModalOpen] = useState(false);
   const [compModalOpen, setCompModalOpen] = useState(false);
   const [addParentBomId, setAddParentBomId] = useState<string | null>(null);
+
+  // import/export
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [duplicateAction, setDuplicateAction] = useState<"skip" | "update" | "create">("skip");
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<BomImportResult | null>(null);
+
+  // enterprise (3-sheet) import
+  const [enterpriseImportOpen, setEnterpriseImportOpen] = useState(false);
+  const [enterpriseImportFile, setEnterpriseImportFile] = useState<File | null>(null);
+  const [enterpriseDuplicateAction, setEnterpriseDuplicateAction] = useState<"skip" | "update" | "create">("skip");
+  const [enterpriseImporting, setEnterpriseImporting] = useState(false);
+  const [enterpriseImportResult, setEnterpriseImportResult] = useState<EnterpriseImportResult | null>(null);
 
   const [bomForm, setBomForm] = useState({
     code: "", name: "", type: "Product", uom: "", revision: "A",
@@ -240,6 +274,285 @@ export default function BOM() {
 
   useEffect(() => { loadAll(); }, []);
 
+  // ─────────────────── import / export ───────────────────
+  const downloadBomSampleTemplate = () => {
+    window.location.href = "/api/bom-headers/sample-template";
+  };
+
+  const exportBoms = () => {
+    window.location.href = "/api/bom-headers/export";
+  };
+
+  // Excel files are parsed client-side and converted to CSV before upload,
+  // so the backend only ever has to deal with one format.
+  const bomFileToCsv = async (file: File): Promise<File> => {
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+    if (!isExcel) return file;
+
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer);
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const csv = XLSX.utils.sheet_to_csv(sheet);
+    return new File([csv], file.name.replace(/\.(xlsx|xls)$/i, ".csv"), { type: "text/csv" });
+  };
+
+  const handleBomImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportFile(e.target.files?.[0] ?? null);
+    setImportResult(null);
+  };
+
+  const runBomImport = async () => {
+    if (!importFile) {
+      toast({ title: "Please choose a CSV or Excel file to import", variant: "destructive" });
+      return;
+    }
+    setImporting(true);
+    try {
+      const fileToUpload = await bomFileToCsv(importFile);
+      const formData = new FormData();
+      formData.append("file", fileToUpload);
+      formData.append("duplicate_action", duplicateAction);
+      const res = await axios.post<BomImportResult>("/api/bom-headers/import", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setImportResult(res.data);
+      await loadAll();
+      if (res.data.failed === 0) {
+        toast({ title: `Imported ${res.data.imported + res.data.updated} BOM(s) successfully` });
+      } else {
+        toast({
+          title: `Import finished with ${res.data.failed} failed BOM(s)`,
+          description: "See details below",
+          variant: "destructive",
+        });
+      }
+    } catch (error: any) {
+      toast({
+        title: "Import failed",
+        description: error?.response?.data?.message || error.message,
+        variant: "destructive",
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const closeBomImportDialog = () => {
+    setImportOpen(false);
+    setImportFile(null);
+    setImportResult(null);
+    setDuplicateAction("skip");
+  };
+
+  // ─────────────────── enterprise (3-sheet) import ───────────────────
+  // Item Master + BOM Structure + Operations & Routing in one workbook.
+  // Parsed entirely client-side with the same `xlsx` package used above —
+  // there's no server-side Excel reader in this repo, and multi-sheet
+  // support doesn't survive the CSV conversion `bomFileToCsv` does for the
+  // single-sheet importer, so this posts parsed JSON instead of a file.
+  const enterpriseColumnMaps = {
+    items: {
+      "item code": "item_code",
+      "item name": "item_name",
+      "item type": "item_type",
+      "procurement type": "procurement_type",
+      "uom": "uom",
+      "category": "category",
+    },
+    bom_structure: {
+      "parent code": "parent_code",
+      "component code": "component_code",
+      "quantity": "quantity",
+      "uom": "uom",
+      "operation": "operation",
+      "scrap %": "scrap_percent",
+    },
+    operations: {
+      "parent code": "parent_code",
+      "operation seq": "operation_seq",
+      "operation": "operation",
+      "department": "department",
+      "work center": "work_center",
+      "setup time": "setup_time",
+      "cycle time": "cycle_time",
+      "qc required": "qc_required",
+    },
+  } as const;
+
+  const sheetToRows = (sheet: XLSX.WorkSheet, columnMap: Record<string, string>) => {
+    const raw = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
+    return raw
+      .map((row) => {
+        const out: Record<string, string> = {};
+        Object.entries(row).forEach(([key, value]) => {
+          const mapped = columnMap[key.trim().toLowerCase()];
+          if (mapped) out[mapped] = String(value ?? "").trim();
+        });
+        return out;
+      })
+      .filter((row) => Object.values(row).some((v) => v !== ""));
+  };
+
+  const parseEnterpriseWorkbook = async (file: File) => {
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer);
+    // Sheets are read by position, not exact tab name, so a minor rename
+    // (e.g. "1. Item Master") doesn't break the import.
+    const [s1, s2, s3] = workbook.SheetNames;
+    return {
+      items: s1 ? sheetToRows(workbook.Sheets[s1], enterpriseColumnMaps.items) : [],
+      bom_structure: s2 ? sheetToRows(workbook.Sheets[s2], enterpriseColumnMaps.bom_structure) : [],
+      operations: s3 ? sheetToRows(workbook.Sheets[s3], enterpriseColumnMaps.operations) : [],
+    };
+  };
+
+  const downloadEnterpriseTemplate = () => {
+    const itemMasterRows = [
+      { "Item Code": "PRD-001", "Item Name": "Office Table", "Item Type": "Product", "Procurement Type": "Manufactured", "UOM": "Nos", "Category": "Furniture" },
+      { "Item Code": "MC-001", "Item Name": "Table Top", "Item Type": "Manufacturing Component (MC)", "Procurement Type": "Manufactured", "UOM": "Nos", "Category": "Wood" },
+      { "Item Code": "MC-002", "Item Name": "Drawer Assembly", "Item Type": "Manufacturing Component (MC)", "Procurement Type": "Manufactured", "UOM": "Nos", "Category": "Wood" },
+      { "Item Code": "RM-001", "Item Name": "Metal Leg", "Item Type": "Raw Material (RM)", "Procurement Type": "Purchased", "UOM": "Nos", "Category": "Metal" },
+      { "Item Code": "RM-010", "Item Name": "Drawer Side Panel", "Item Type": "Raw Material (RM)", "Procurement Type": "Purchased", "UOM": "Nos", "Category": "Wood" },
+      { "Item Code": "RM-011", "Item Name": "Wood Screw", "Item Type": "Raw Material (RM)", "Procurement Type": "Purchased", "UOM": "Nos", "Category": "Hardware" },
+      { "Item Code": "CM-001", "Item Name": "Adhesive", "Item Type": "Consumable", "Procurement Type": "Purchased", "UOM": "Kg", "Category": "Chemical" },
+    ];
+
+    const bomStructureRows = [
+      { "Parent Code": "PRD-001", "Component Code": "MC-001", "Quantity": 1, "UOM": "Nos", "Operation": "Assembly", "Scrap %": 0 },
+      { "Parent Code": "PRD-001", "Component Code": "MC-002", "Quantity": 2, "UOM": "Nos", "Operation": "Assembly", "Scrap %": 0 },
+      { "Parent Code": "PRD-001", "Component Code": "RM-001", "Quantity": 4, "UOM": "Nos", "Operation": "Assembly", "Scrap %": 0 },
+      { "Parent Code": "MC-002", "Component Code": "RM-010", "Quantity": 2, "UOM": "Nos", "Operation": "Cutting", "Scrap %": 0 },
+      { "Parent Code": "MC-002", "Component Code": "RM-011", "Quantity": 12, "UOM": "Nos", "Operation": "Assembly", "Scrap %": 0 },
+      { "Parent Code": "MC-002", "Component Code": "CM-001", "Quantity": 0.25, "UOM": "Kg", "Operation": "Assembly", "Scrap %": 2 },
+    ];
+
+    const operationsRows = [
+      { "Parent Code": "PRD-001", "Operation Seq": 10, "Operation": "Assembly", "Department": "Assembly", "Work Center": "Assembly WC", "Setup Time": 10, "Cycle Time": 15, "QC Required": "Yes" },
+      { "Parent Code": "MC-001", "Operation Seq": 10, "Operation": "Cutting", "Department": "Cutting", "Work Center": "CNC WC", "Setup Time": 5, "Cycle Time": 8, "QC Required": "No" },
+      { "Parent Code": "MC-002", "Operation Seq": 10, "Operation": "Cutting", "Department": "Cutting", "Work Center": "Panel WC", "Setup Time": 5, "Cycle Time": 6, "QC Required": "No" },
+      { "Parent Code": "MC-002", "Operation Seq": 20, "Operation": "Assembly", "Department": "Assembly", "Work Center": "Assembly WC", "Setup Time": 5, "Cycle Time": 10, "QC Required": "Yes" },
+    ];
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(itemMasterRows), "1_Item_Master");
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(bomStructureRows), "2_BOM_Structure");
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(operationsRows), "3_Operations_Routing");
+    XLSX.writeFile(workbook, "Mozizsuite_Enterprise_Import_Template.xlsx");
+  };
+
+  const handleEnterpriseFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setEnterpriseImportFile(e.target.files?.[0] ?? null);
+    setEnterpriseImportResult(null);
+  };
+
+  const runEnterpriseImport = async () => {
+    if (!enterpriseImportFile) {
+      toast({ title: "Please choose the 3-sheet Excel template to import", variant: "destructive" });
+      return;
+    }
+    setEnterpriseImporting(true);
+    try {
+      const { items, bom_structure, operations } = await parseEnterpriseWorkbook(enterpriseImportFile);
+      const res = await axios.post<EnterpriseImportResult>("/api/bom-headers/import-enterprise", {
+        duplicate_action: enterpriseDuplicateAction,
+        items,
+        bom_structure,
+        operations,
+      });
+      setEnterpriseImportResult(res.data);
+      await loadAll();
+      const itemsOk = res.data.items.imported + res.data.items.updated;
+      const bomsOk = res.data.boms.imported + res.data.boms.updated;
+      const failed = res.data.items.failed + res.data.boms.failed;
+      if (failed === 0) {
+        toast({ title: `Imported ${itemsOk} item(s) and ${bomsOk} BOM(s) successfully` });
+      } else {
+        toast({
+          title: `Import finished with ${failed} failure(s)`,
+          description: "See details below",
+          variant: "destructive",
+        });
+      }
+    } catch (error: any) {
+      toast({
+        title: "Import failed",
+        description: error?.response?.data?.message || error.message,
+        variant: "destructive",
+      });
+    } finally {
+      setEnterpriseImporting(false);
+    }
+  };
+
+  const closeEnterpriseImportDialog = () => {
+    setEnterpriseImportOpen(false);
+    setEnterpriseImportFile(null);
+    setEnterpriseImportResult(null);
+    setEnterpriseDuplicateAction("skip");
+  };
+
+  // Same stat/error/duplicate layout as the single-sheet import's result
+  // panel, parameterized so it can render once for Items and once for
+  // BOMs & Routing.
+  const renderImportSummary = (summary: BomImportResult, totalLabel: string, failedLabel: string, duplicateLabel: string) => (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="grid grid-cols-4 gap-2 text-center">
+        <div>
+          <div className="text-lg font-semibold">{summary.total}</div>
+          <div className="text-xs text-muted-foreground">{totalLabel}</div>
+        </div>
+        <div>
+          <div className="text-lg font-semibold text-green-700">{summary.imported + summary.updated}</div>
+          <div className="text-xs text-muted-foreground">Imported</div>
+        </div>
+        <div>
+          <div className="text-lg font-semibold text-destructive">{summary.failed}</div>
+          <div className="text-xs text-muted-foreground">Failed</div>
+        </div>
+        <div>
+          <div className="text-lg font-semibold text-amber-600">{summary.duplicates.length}</div>
+          <div className="text-xs text-muted-foreground">Duplicates</div>
+        </div>
+      </div>
+
+      {summary.errors.length > 0 && (
+        <div>
+          <div className="text-sm font-medium mb-1">{failedLabel}</div>
+          <div className="max-h-40 overflow-y-auto space-y-1">
+            {summary.errors.map((e, idx) => (
+              <div key={idx} className="text-xs rounded bg-destructive/10 text-destructive p-2">
+                {e.item_name}{e.row ? ` (row ${e.row})` : ""}: {(e.messages ?? []).join("; ")}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {summary.duplicates.length > 0 && (
+        <div>
+          <div className="text-sm font-medium mb-1">{duplicateLabel}</div>
+          <div className="max-h-32 overflow-y-auto space-y-1">
+            {summary.duplicates.map((d, idx) => (
+              <div key={idx} className="text-xs rounded bg-amber-500/10 text-amber-700 p-2">
+                {d.item_name}{d.row ? ` (row ${d.row})` : ""} —{" "}
+                {d.action === "skipped" ? "skipped" : d.action === "updated" ? "updated" : "created as new revision"}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // item_type lookup by item_code (Inventory master) — used as a fallback
+  // when a bom_components row has no type of its own, so a Product/MC
+  // added as a component still badges correctly even before it has a BOM.
+  const itemTypeByCode = useMemo(() => {
+    const m: Record<string, string> = {};
+    inventoryItems.forEach(i => { if (i.item_type) m[i.item_code] = i.item_type; });
+    return m;
+  }, [inventoryItems]);
+
   // header lookup by item_code (so a component referencing another product is treated as a sub-assembly)
   const headerByCode = useMemo(() => {
     const m: Record<string, BomHeader> = {};
@@ -255,6 +568,16 @@ export default function BOM() {
     Object.values(m).forEach(arr => arr.sort((a, b) => (a.item_seq ?? 0) - (b.item_seq ?? 0)));
     return m;
   }, [allComponents]);
+
+  // A component only counts as an expandable sub-assembly if it's a type
+  // that's actually manufactured (Product / Manufacturing Component) —
+  // matches the "(Sub-Assembly)" convention already used in the Add
+  // Component picker. Without this, a Raw Material/Consumable that has a
+  // stray BOM header of its own (e.g. bad import/test data) gets rendered
+  // as if it were a sub-assembly, showing the same item twice — once as
+  // the plain component row, once expanded into its own bogus "children".
+  const isSubAssemblyType = (type: string | null | undefined) =>
+    ["Product", "Manufacturing Component (MC)"].includes(type || "");
 
   // build a recursive tree from a BOM header
   const buildTree = (header: BomHeader, prefix = "", visited = new Set<string>()): TreeNode => {
@@ -274,7 +597,7 @@ export default function BOM() {
     const rows = componentsByBomId[header.id] ?? [];
     node.children = rows.map((r) => {
       const subHeader = headerByCode[r.component];
-      if (subHeader && subHeader.id !== header.id) {
+      if (subHeader && subHeader.id !== header.id && isSubAssemblyType(subHeader.item_type)) {
         const sub = buildTree(subHeader, prefix + r.id + "/", nextVisited);
         sub.qty = Number(r.quantity) || 0;
         sub.unit = r.uom || sub.unit;
@@ -286,7 +609,7 @@ export default function BOM() {
         key: prefix + r.id,
         code: r.component,
         name: r.description,
-        type: r.type || "Material",
+        type: r.type || itemTypeByCode[r.component] || "Material",
         qty: Number(r.quantity) || 0,
         unit: r.uom || "pcs",
         stock: stock[r.component] ?? 0,
@@ -308,14 +631,20 @@ export default function BOM() {
 
   // One entry per product, not per revision — every revision of the same
   // item_code is grouped together so switching revisions doesn't look like
-  // switching to an unrelated BOM.
+  // switching to an unrelated BOM. Only finished Products are listed here;
+  // a BOM belonging to a Manufacturing Component, Raw Material, or
+  // Consumable (e.g. a sub-assembly authored on its own before being used
+  // as a component) only shows up once you drill into a product's tree,
+  // not as a top-level entry of its own.
   const productGroups = useMemo(() => {
     const groups = new Map<string, BomHeader[]>();
-    filteredHeaders.forEach(h => {
-      const arr = groups.get(h.item_code) ?? [];
-      arr.push(h);
-      groups.set(h.item_code, arr);
-    });
+    filteredHeaders
+      .filter(h => (h.item_type || "").trim().toLowerCase() === "product")
+      .forEach(h => {
+        const arr = groups.get(h.item_code) ?? [];
+        arr.push(h);
+        groups.set(h.item_code, arr);
+      });
     groups.forEach(arr => arr.sort((a, b) => (b.revision_number ?? 0) - (a.revision_number ?? 0)));
     return Array.from(groups.values());
   }, [filteredHeaders]);
@@ -630,6 +959,7 @@ export default function BOM() {
         quantity: r.quantity,
         uom: r.uom,
         scrap_percent: r.scrap_percent,
+        type: r.item_type || "",
       })));
 
       await axios.post("/api/bom-operations", operationRows.map(r => ({
@@ -663,8 +993,19 @@ export default function BOM() {
   const activateBom = async (id: string) => {
     setActivating(true);
     try {
-      await axios.post(`/api/bom-headers/${id}/activate`);
-      toast({ title: "BOM activated" });
+      const res = await axios.post(`/api/bom-headers/${id}/activate`);
+      const cascaded = (res.data?.activated_item_codes ?? []).slice(1);
+      const skipped = res.data?.skipped ?? [];
+      const warnings = res.data?.warnings ?? [];
+      toast({
+        title: "BOM activated",
+        description: [
+          cascaded.length > 0 ? `Also activated: ${cascaded.join(", ")}` : null,
+          ...warnings,
+          skipped.length > 0 ? `Left as Draft (needs attention): ${skipped.map((s: any) => s.item_code).join(", ")}` : null,
+        ].filter(Boolean).join(" · ") || undefined,
+        variant: skipped.length > 0 ? "destructive" : "default",
+      });
       await loadAll();
     } catch (error: any) {
       toast({
@@ -715,6 +1056,7 @@ export default function BOM() {
         quantity: Number(c.quantity) || 0,
         scrap_percent: Number(c.scrap_percent) || 0,
         stock: stock[c.component] ?? 0,
+        item_type: c.type || null,
       }));
       const initialOperations = mapApiOpsToRows(ops);
       setMaterialRows(initialMaterials);
@@ -857,9 +1199,20 @@ export default function BOM() {
               <h1 className="text-2xl font-bold tracking-tight">BOM Manager</h1>
               <p className="text-xs text-muted-foreground uppercase tracking-wider">Bill of Materials · MRP</p>
             </div>
-            <Button onClick={openNewBomDialog}>
-              <Plus className="h-4 w-4 mr-1" /> New BOM
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={exportBoms}>
+                <Download className="h-4 w-4 mr-1" /> Export BOMs
+              </Button>
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                <Upload className="h-4 w-4 mr-1" /> Import BOMs
+              </Button>
+              <Button variant="outline" onClick={() => setEnterpriseImportOpen(true)}>
+                <Upload className="h-4 w-4 mr-1" /> Enterprise Import
+              </Button>
+              <Button onClick={openNewBomDialog}>
+                <Plus className="h-4 w-4 mr-1" /> New BOM
+              </Button>
+            </div>
           </div>
 
           {/* Stats */}
@@ -1499,6 +1852,187 @@ export default function BOM() {
           itemCode={selectedHeader.item_code}
         />
       )}
+
+      <Dialog open={importOpen} onOpenChange={(open) => (open ? setImportOpen(true) : closeBomImportDialog())}>
+        <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Import BOMs</DialogTitle>
+            <p className="text-sm text-muted-foreground">
+              Upload a CSV or Excel (.xlsx/.xls) file to bulk-create or update Bills of Materials.
+              One row per component/material; rows sharing the same Item Code + Revision are grouped
+              into a single BOM. Operations/routing are not imported — add those afterward via
+              "Edit Operations".
+            </p>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-dashed p-3">
+              <div className="text-sm text-muted-foreground">
+                Need the correct column format?
+              </div>
+              <Button variant="outline" size="sm" onClick={downloadBomSampleTemplate}>
+                <Download className="h-4 w-4 mr-2" /> Download Sample CSV
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <Label>CSV or Excel file</Label>
+              <Input
+                type="file"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                onChange={handleBomImportFileChange}
+              />
+              {importFile && (
+                <p className="text-xs text-muted-foreground">Selected: {importFile.name}</p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label>If a BOM matches an existing one (by Item Code + Revision)</Label>
+              <Select value={duplicateAction} onValueChange={(v) => setDuplicateAction(v as typeof duplicateAction)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="skip">Skip duplicate BOMs</SelectItem>
+                  <SelectItem value="update">Update materials on the existing Draft BOM</SelectItem>
+                  <SelectItem value="create">Create as a new revision</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {importResult && (
+              <div className="space-y-3 rounded-md border p-3">
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div>
+                    <div className="text-lg font-semibold">{importResult.total}</div>
+                    <div className="text-xs text-muted-foreground">Total BOMs</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-green-700">
+                      {importResult.imported + importResult.updated}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Imported</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-destructive">{importResult.failed}</div>
+                    <div className="text-xs text-muted-foreground">Failed</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-amber-600">{importResult.duplicates.length}</div>
+                    <div className="text-xs text-muted-foreground">Duplicates</div>
+                  </div>
+                </div>
+
+                {importResult.errors.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Failed BOMs</div>
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {importResult.errors.map((e, idx) => (
+                        <div key={idx} className="text-xs rounded bg-destructive/10 text-destructive p-2">
+                          {e.item_name} (starting row {e.row}): {(e.messages ?? []).join("; ")}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {importResult.duplicates.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Duplicate BOMs</div>
+                    <div className="max-h-32 overflow-y-auto space-y-1">
+                      {importResult.duplicates.map((d, idx) => (
+                        <div key={idx} className="text-xs rounded bg-amber-500/10 text-amber-700 p-2">
+                          {d.item_name} (row {d.row}) —{" "}
+                          {d.action === "skipped"
+                            ? "skipped"
+                            : d.action === "updated"
+                            ? "updated existing BOM"
+                            : "created as new revision"}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={closeBomImportDialog}>Close</Button>
+            <Button onClick={runBomImport} disabled={!importFile || importing}>
+              {importing ? "Importing..." : "Import"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={enterpriseImportOpen} onOpenChange={(open) => (open ? setEnterpriseImportOpen(true) : closeEnterpriseImportDialog())}>
+        <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Enterprise Import — Items + Multi-Level BOM + Routing</DialogTitle>
+            <p className="text-sm text-muted-foreground">
+              Upload one Excel workbook with 3 sheets: Item Master, BOM Structure (Parent Code →
+              Component Code), and Operations &amp; Routing. Any code used as a Parent Code gets its
+              own BOM, so a component that's itself a manufactured sub-assembly automatically becomes
+              a multi-level structure — no separate step needed.
+            </p>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-dashed p-3">
+              <div className="text-sm text-muted-foreground">
+                Need the correct 3-sheet format?
+              </div>
+              <Button variant="outline" size="sm" onClick={downloadEnterpriseTemplate}>
+                <Download className="h-4 w-4 mr-2" /> Download Template
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Excel file (.xlsx)</Label>
+              <Input
+                type="file"
+                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                onChange={handleEnterpriseFileChange}
+              />
+              {enterpriseImportFile && (
+                <p className="text-xs text-muted-foreground">Selected: {enterpriseImportFile.name}</p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label>If an item or BOM matches an existing one</Label>
+              <Select value={enterpriseDuplicateAction} onValueChange={(v) => setEnterpriseDuplicateAction(v as typeof enterpriseDuplicateAction)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="skip">Skip duplicates</SelectItem>
+                  <SelectItem value="update">Update existing (Draft BOMs only)</SelectItem>
+                  <SelectItem value="create">Create as new (new item code / new BOM revision)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {enterpriseImportResult && (
+              <div className="space-y-3">
+                <div>
+                  <div className="text-sm font-semibold mb-1">Item Master</div>
+                  {renderImportSummary(enterpriseImportResult.items, "Total Rows", "Failed Rows", "Duplicate Items")}
+                </div>
+                <div>
+                  <div className="text-sm font-semibold mb-1">BOM Structure &amp; Routing</div>
+                  {renderImportSummary(enterpriseImportResult.boms, "Total BOMs", "Failed BOMs", "Duplicate BOMs")}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={closeEnterpriseImportDialog}>Close</Button>
+            <Button onClick={runEnterpriseImport} disabled={!enterpriseImportFile || enterpriseImporting}>
+              {enterpriseImporting ? "Importing..." : "Import"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Layout>
   );
 }

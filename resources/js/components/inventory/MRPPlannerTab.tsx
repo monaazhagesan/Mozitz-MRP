@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import axios from "axios";
+import * as XLSX from "xlsx";
 import {
   Table,
   TableBody,
@@ -35,6 +36,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   Download,
+  Upload,
   Plus,
   Search,
   Trash2,
@@ -85,6 +87,23 @@ type BarcodeSettings = {
   barcode_starting_number: number;
   barcode_number_length: number;
 };
+
+interface ImportRowIssue {
+  row: number;
+  item_name: string;
+  messages?: string[];
+  action?: "skipped" | "updated" | "created_new";
+}
+
+interface ImportResult {
+  total: number;
+  imported: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: ImportRowIssue[];
+  duplicates: ImportRowIssue[];
+}
 
 function generateBarcode(settings: BarcodeSettings, items: MRPItem[]) {
   const nextNumber = settings.barcode_starting_number + items.length;
@@ -1190,6 +1209,12 @@ export default function MRPPlannerTab() {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [duplicateAction, setDuplicateAction] = useState<"skip" | "update" | "create">("skip");
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
+
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<MRPItem | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -1611,6 +1636,7 @@ const openEdit = async (row: ComputedRow) => {
       quantity: Number(c.quantity ?? 0),
       scrap_percent: Number(c.scrap_percent ?? 0),
       stock: Number(row.on_hand ?? 0),
+      item_type: c.type || null,
     }));
 
     setMaterialRows(rows);
@@ -1703,6 +1729,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
         quantity: row.quantity,
         uom: row.uom,
         scrap_percent: row.scrap_percent,
+        type: row.item_type || "",
       }))
     );
   }
@@ -1981,6 +2008,68 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     toast.success("CSV exported");
   };
 
+  const downloadSampleTemplate = () => {
+    window.location.href = "/api/inventory-stock/sample-template";
+  };
+
+  const exportItems = () => {
+    window.location.href = "/api/inventory-stock/export";
+  };
+
+  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportFile(e.target.files?.[0] ?? null);
+    setImportResult(null);
+  };
+
+  // Excel files are parsed client-side and converted to CSV before upload,
+  // so the backend only ever has to deal with one format (matches the
+  // "xlsx" package's existing client-side-only usage in this codebase).
+  const fileToCsv = async (file: File): Promise<File> => {
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+    if (!isExcel) return file;
+
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer);
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const csv = XLSX.utils.sheet_to_csv(sheet);
+    return new File([csv], file.name.replace(/\.(xlsx|xls)$/i, ".csv"), { type: "text/csv" });
+  };
+
+  const runImport = async () => {
+    if (!importFile) {
+      toast.error("Please choose a CSV or Excel file to import");
+      return;
+    }
+    setImporting(true);
+    try {
+      const fileToUpload = await fileToCsv(importFile);
+      const formData = new FormData();
+      formData.append("file", fileToUpload);
+      formData.append("duplicate_action", duplicateAction);
+      const res = await axios.post<ImportResult>("/api/inventory-stock/import", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setImportResult(res.data);
+      await fetchData();
+      if (res.data.failed === 0) {
+        toast.success(`Imported ${res.data.imported + res.data.updated} item(s) successfully`);
+      } else {
+        toast.warning(`Import finished with ${res.data.failed} failed record(s) — see details below`);
+      }
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Import failed");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const closeImportDialog = () => {
+    setImportOpen(false);
+    setImportFile(null);
+    setImportResult(null);
+    setDuplicateAction("skip");
+  };
+
   const toggleAll = () => {
     if (selected.size === filtered.length) setSelected(new Set());
     else setSelected(new Set(filtered.map((r) => r.id)));
@@ -2184,6 +2273,12 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
         </Select>
         <Button variant="outline" onClick={exportCsv}>
           <Download className="h-4 w-4 mr-2" /> CSV
+        </Button>
+        <Button variant="outline" onClick={exportItems}>
+          <Download className="h-4 w-4 mr-2" /> Export Items
+        </Button>
+        <Button variant="outline" onClick={() => setImportOpen(true)}>
+          <Upload className="h-4 w-4 mr-2" /> Import Items
         </Button>
         {selected.size > 0 && (
           <Button variant="destructive" onClick={bulkDelete}>
@@ -2414,6 +2509,115 @@ saving={saving}
         </div>
       </Tabs>
     )}
+  </DialogContent>
+</Dialog>
+
+<Dialog open={importOpen} onOpenChange={(open) => (open ? setImportOpen(true) : closeImportDialog())}>
+  <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+    <DialogHeader>
+      <DialogTitle>Import Items</DialogTitle>
+      <DialogDescription>
+        Upload a CSV or Excel (.xlsx/.xls) file to bulk-create or update Item Master records.
+      </DialogDescription>
+    </DialogHeader>
+
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3 rounded-md border border-dashed p-3">
+        <div className="text-sm text-muted-foreground">
+          Need the correct column format?
+        </div>
+        <Button variant="outline" size="sm" onClick={downloadSampleTemplate}>
+          <Download className="h-4 w-4 mr-2" /> Download Sample CSV
+        </Button>
+      </div>
+
+      <div className="space-y-2">
+        <Label>CSV or Excel file</Label>
+        <Input
+          type="file"
+          accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+          onChange={handleImportFileChange}
+        />
+        {importFile && (
+          <p className="text-xs text-muted-foreground">Selected: {importFile.name}</p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label>If a row matches an existing item (by Item Code or Item Name)</Label>
+        <Select value={duplicateAction} onValueChange={(v) => setDuplicateAction(v as typeof duplicateAction)}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="skip">Skip duplicate rows</SelectItem>
+            <SelectItem value="update">Update the existing item</SelectItem>
+            <SelectItem value="create">Create as a new item</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {importResult && (
+        <div className="space-y-3 rounded-md border p-3">
+          <div className="grid grid-cols-4 gap-2 text-center">
+            <div>
+              <div className="text-lg font-semibold">{importResult.total}</div>
+              <div className="text-xs text-muted-foreground">Total</div>
+            </div>
+            <div>
+              <div className="text-lg font-semibold text-green-700">
+                {importResult.imported + importResult.updated}
+              </div>
+              <div className="text-xs text-muted-foreground">Imported</div>
+            </div>
+            <div>
+              <div className="text-lg font-semibold text-destructive">{importResult.failed}</div>
+              <div className="text-xs text-muted-foreground">Failed</div>
+            </div>
+            <div>
+              <div className="text-lg font-semibold text-amber-600">{importResult.duplicates.length}</div>
+              <div className="text-xs text-muted-foreground">Duplicates</div>
+            </div>
+          </div>
+
+          {importResult.errors.length > 0 && (
+            <div>
+              <div className="text-sm font-medium mb-1">Failed records</div>
+              <div className="max-h-40 overflow-y-auto space-y-1">
+                {importResult.errors.map((e, idx) => (
+                  <div key={idx} className="text-xs rounded bg-destructive/10 text-destructive p-2">
+                    Row {e.row}{e.item_name ? ` (${e.item_name})` : ""}: {(e.messages ?? []).join("; ")}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {importResult.duplicates.length > 0 && (
+            <div>
+              <div className="text-sm font-medium mb-1">Duplicate records</div>
+              <div className="max-h-32 overflow-y-auto space-y-1">
+                {importResult.duplicates.map((d, idx) => (
+                  <div key={idx} className="text-xs rounded bg-amber-500/10 text-amber-700 p-2">
+                    Row {d.row} ({d.item_name}) —{" "}
+                    {d.action === "skipped"
+                      ? "skipped"
+                      : d.action === "updated"
+                      ? "updated existing item"
+                      : "created as new item"}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+
+    <DialogFooter>
+      <Button variant="outline" onClick={closeImportDialog}>Close</Button>
+      <Button onClick={runImport} disabled={!importFile || importing}>
+        {importing ? "Importing..." : "Import"}
+      </Button>
+    </DialogFooter>
   </DialogContent>
 </Dialog>
     </div>

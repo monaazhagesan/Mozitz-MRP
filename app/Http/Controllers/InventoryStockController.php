@@ -143,25 +143,7 @@ $data['uom'] = $data['uom'] ?? 'Nos';
 
         // ✅ AUTO ITEM CODE
         if (empty($data['item_code'])) {
-
-            $prefix = match ($data['item_type']) {
-                'Product' => 'PRD',
-                'Manufacturing Component (MC)' => 'MC',
-                'Component' => 'MAT',
-                'Raw Material (RM)' => 'RM',
-                'Consumable' => 'CON',
-                'Material' => 'MAT',
-                default => 'IT'
-            };
-
-            $last = InventoryStock::orderBy('id', 'desc')->first();
-
-            $lastNumber = 0;
-            if ($last && preg_match('/-(\d+)$/', $last->item_code, $m)) {
-                $lastNumber = (int) $m[1];
-            }
-
-            $data['item_code'] = $prefix . '-' . str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
+            $data['item_code'] = $this->generateItemCode($data['item_type']);
         }
 
         // ✅ AUTO BARCODE
@@ -391,6 +373,226 @@ if (!empty($data['location_id'])) {
     }
 }
 
+    // Column headers used by both the export and the sample template, so the
+    // two always stay in lockstep (what you export is what you can re-import).
+    private function importExportColumns(): array
+    {
+        return [
+            'Item Code', 'Item Name', 'SKU', 'Description', 'Item Type', 'UOM',
+            'Quantity On Hand', 'Unit Cost', 'Selling Price', 'Reorder Point',
+            'Lead Time Days', 'Safety Stock', 'HSN Code', 'Tax Rate', 'Location',
+            'Barcode', 'Default Supplier', 'Categories', 'GRN Required',
+            'Usability Make', 'Usability Buy', 'Usability Sell',
+        ];
+    }
+
+    private function importColumnMap(): array
+    {
+        return [
+            'item code' => 'item_code',
+            'item name' => 'item_name',
+            'sku' => 'sku',
+            'description' => 'description',
+            'item type' => 'item_type',
+            'uom' => 'uom',
+            'quantity on hand' => 'quantity_on_hand',
+            'unit cost' => 'unit_cost',
+            'selling price' => 'selling_price',
+            'reorder point' => 'reorder_point',
+            'lead time days' => 'lead_time_days',
+            'safety stock' => 'safety_stock',
+            'hsn code' => 'hsn_code',
+            'tax rate' => 'tax_rate',
+            'location' => 'location',
+            'barcode' => 'barcode',
+            'default supplier' => 'default_supplier',
+            'categories' => 'categories',
+            'grn required' => 'grn_required',
+            'usability make' => 'usability_make',
+            'usability buy' => 'usability_buy',
+            'usability sell' => 'usability_sell',
+        ];
+    }
+
+    // Downloadable CSV showing the exact columns/format the importer expects.
+    public function sampleTemplate()
+    {
+        $columns = $this->importExportColumns();
+        $sampleRow = [
+            'RM-0001', 'Steel Rod 10mm', 'SKU-1001', 'High tensile steel rod, 10mm diameter',
+            'Raw Material (RM)', 'Kg', '100', '250.50', '0', '20', '7', '10', '7308', '18',
+            'Main Warehouse', '', 'Acme Steels', 'Raw Materials', 'FALSE', 'TRUE', 'TRUE', 'FALSE',
+        ];
+
+        return response()->streamDownload(function () use ($columns, $sampleRow) {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, $columns);
+            fputcsv($out, $sampleRow);
+            fclose($out);
+        }, 'item_master_sample_template.csv', ['Content-Type' => 'text/csv']);
+    }
+
+    // Export every item belonging to the current user to CSV.
+    public function export()
+    {
+        $columns = $this->importExportColumns();
+        $userId = auth()->id();
+
+        return response()->streamDownload(function () use ($columns, $userId) {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, $columns);
+
+            InventoryStock::where('user_id', $userId)
+                ->orderBy('item_name')
+                ->chunk(200, function ($chunk) use ($out) {
+                    foreach ($chunk as $item) {
+                        $categories = $item->categories;
+                        if (is_array($categories)) {
+                            $categories = implode(', ', $categories);
+                        }
+
+                        fputcsv($out, [
+                            $item->item_code,
+                            $item->item_name,
+                            $item->sku,
+                            $item->description,
+                            $item->item_type,
+                            $item->uom,
+                            $item->quantity_on_hand,
+                            $item->unit_cost,
+                            $item->selling_price,
+                            $item->reorder_point,
+                            $item->lead_time_days,
+                            $item->safety_stock,
+                            $item->hsn_code,
+                            $item->tax_rate,
+                            $item->location,
+                            $item->barcode,
+                            $item->default_supplier,
+                            $categories,
+                            $item->grn_required ? 'TRUE' : 'FALSE',
+                            $item->usability_make ? 'TRUE' : 'FALSE',
+                            $item->usability_buy ? 'TRUE' : 'FALSE',
+                            $item->usability_sell ? 'TRUE' : 'FALSE',
+                        ]);
+                    }
+                });
+
+            fclose($out);
+        }, 'item_master_export_' . now()->format('Y-m-d_His') . '.csv', ['Content-Type' => 'text/csv']);
+    }
+
+    // Bulk-create/update items from an uploaded CSV. $duplicateAction controls
+    // what happens when a row matches an existing item by item_code or
+    // item_name: 'skip' (default), 'update' the existing record, or 'create'
+    // a brand new item alongside it (with a fresh auto-generated item_code).
+    public function import(Request $request, \App\Services\ItemMasterImportService $importService)
+    {
+        $request->validate([
+            'file' => 'required|file|mimes:csv,txt',
+            'duplicate_action' => 'nullable|in:skip,update,create',
+        ]);
+
+        $duplicateAction = $request->input('duplicate_action', 'skip');
+        $userId = auth()->id();
+
+        $handle = fopen($request->file('file')->getRealPath(), 'r');
+        $headerRow = fgetcsv($handle);
+
+        if ($headerRow === false) {
+            fclose($handle);
+            return response()->json(['message' => 'The CSV file is empty.'], 422);
+        }
+
+        $columnMap = $this->importColumnMap();
+        $header = array_map(fn ($h) => strtolower(trim((string) $h)), $headerRow);
+
+        $locationsByName = \App\Models\Location::pluck('id', 'location_name')
+            ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => $id]);
+
+        $summary = [
+            'total' => 0,
+            'imported' => 0,
+            'updated' => 0,
+            'skipped' => 0,
+            'failed' => 0,
+            'errors' => [],
+            'duplicates' => [],
+        ];
+
+        $rowNumber = 1; // header row
+
+        while (($row = fgetcsv($handle)) !== false) {
+            $rowNumber++;
+
+            if (count(array_filter($row, fn ($v) => trim((string) $v) !== '')) === 0) {
+                continue; // blank line
+            }
+
+            $summary['total']++;
+
+            $data = [];
+            foreach ($header as $index => $key) {
+                if (isset($columnMap[$key])) {
+                    $data[$columnMap[$key]] = trim((string) ($row[$index] ?? ''));
+                }
+            }
+
+            $itemLabel = $data['item_name'] ?? ($data['item_code'] ?? "Row {$rowNumber}");
+            $errors = $importService->validateRow($data);
+
+            if (!empty($errors)) {
+                $summary['failed']++;
+                $summary['errors'][] = ['row' => $rowNumber, 'item_name' => $itemLabel, 'messages' => $errors];
+                continue;
+            }
+
+            $existing = null;
+            if (!empty($data['item_code'])) {
+                $existing = InventoryStock::where('user_id', $userId)->where('item_code', $data['item_code'])->first();
+            }
+            if (!$existing && !empty($data['item_name'])) {
+                $existing = InventoryStock::where('user_id', $userId)
+                    ->whereRaw('LOWER(item_name) = ?', [strtolower($data['item_name'])])
+                    ->first();
+            }
+
+            try {
+                if ($existing) {
+                    if ($duplicateAction === 'update') {
+                        $importService->applyRow($existing, $data, $locationsByName, $userId, false);
+                        $existing->save();
+                        $summary['updated']++;
+                        $summary['duplicates'][] = ['row' => $rowNumber, 'item_name' => $itemLabel, 'action' => 'updated'];
+                        continue;
+                    }
+
+                    if ($duplicateAction !== 'create') {
+                        $summary['skipped']++;
+                        $summary['duplicates'][] = ['row' => $rowNumber, 'item_name' => $itemLabel, 'action' => 'skipped'];
+                        continue;
+                    }
+
+                    // 'create': force a fresh auto-generated item_code so it can't collide
+                    $data['item_code'] = null;
+                    $summary['duplicates'][] = ['row' => $rowNumber, 'item_name' => $itemLabel, 'action' => 'created_new'];
+                }
+
+                $item = new InventoryStock();
+                $importService->applyRow($item, $data, $locationsByName, $userId, true);
+                $item->save();
+                $summary['imported']++;
+            } catch (\Exception $e) {
+                $summary['failed']++;
+                $summary['errors'][] = ['row' => $rowNumber, 'item_name' => $itemLabel, 'messages' => [$e->getMessage()]];
+            }
+        }
+
+        fclose($handle);
+
+        return response()->json($summary);
+    }
+
     // Centralized validation
      private function validateData(Request $request, $id = null)
     {
@@ -467,6 +669,28 @@ public function allocate(Request $request)
     ]);
 }
 
+
+private function generateItemCode(?string $itemType): string
+{
+    $prefix = match ($itemType) {
+        'Product' => 'PRD',
+        'Manufacturing Component (MC)' => 'MC',
+        'Component' => 'MAT',
+        'Raw Material (RM)' => 'RM',
+        'Consumable' => 'CON',
+        'Material' => 'MAT',
+        default => 'IT'
+    };
+
+    $last = InventoryStock::orderBy('id', 'desc')->first();
+
+    $lastNumber = 0;
+    if ($last && preg_match('/-(\d+)$/', $last->item_code, $m)) {
+        $lastNumber = (int) $m[1];
+    }
+
+    return $prefix . '-' . str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
+}
 
 private function generateBarcode()
 {

@@ -10,6 +10,11 @@ export type NewMaterialRow = {
   quantity: number;
   scrap_percent: number;
   stock: number;
+  // The component's item_type from the Inventory master (e.g. "Product",
+  // "Manufacturing Component (MC)") at the time it was added — carried
+  // through to bom_components.type so the BOM tree can badge/icon it
+  // correctly even when the component has no BOM of its own yet.
+  item_type?: string | null;
 };
 
 export type NewOperationRow = {

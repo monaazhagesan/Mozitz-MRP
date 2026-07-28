@@ -166,6 +166,83 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
 
   const getRevisionLabel = (rev: any) => `Rev ${rev.revision} (${rev.status})`;
 
+  // Flattens each diff bucket into one row per atomic change — an Add/Remove
+  // is one row, but an Update produces one row per field that actually
+  // changed (a component can have its Qty AND its UOM change at once), so
+  // the log reads as a plain history of what changed rather than a wide
+  // table repeating every field for every row regardless of relevance.
+  type ChangeRow = { type: "Add" | "Remove" | "Update"; item: string; oldValue: string; newValue: string };
+
+  const buildComponentChangeRows = (): ChangeRow[] => {
+    const rows: ChangeRow[] = [];
+    componentDiff.added.forEach((c: any) => {
+      rows.push({ type: "Add", item: c.component, oldValue: "—", newValue: c.description || c.component });
+    });
+    componentDiff.removed.forEach((c: any) => {
+      rows.push({ type: "Remove", item: c.component, oldValue: c.description || c.component, newValue: "—" });
+    });
+    componentDiff.changed.forEach(({ left, right }: any) => {
+      if (left.quantity !== right.quantity) {
+        rows.push({ type: "Update", item: `${left.component} — Qty`, oldValue: String(left.quantity), newValue: String(right.quantity) });
+      }
+      if (left.uom !== right.uom) {
+        rows.push({ type: "Update", item: `${left.component} — UOM`, oldValue: left.uom, newValue: right.uom });
+      }
+      if (left.unit_cost !== right.unit_cost) {
+        rows.push({
+          type: "Update",
+          item: `${left.component} — Cost`,
+          oldValue: `$${(left.unit_cost || 0).toFixed(2)}`,
+          newValue: `$${(right.unit_cost || 0).toFixed(2)}`,
+        });
+      }
+    });
+    return rows;
+  };
+
+  const buildOperationChangeRows = (): ChangeRow[] => {
+    const rows: ChangeRow[] = [];
+    operationDiff.added.forEach((op: any) => {
+      rows.push({ type: "Add", item: op.operation_code, oldValue: "—", newValue: op.description || op.operation_code });
+    });
+    operationDiff.removed.forEach((op: any) => {
+      rows.push({ type: "Remove", item: op.operation_code, oldValue: op.description || op.operation_code, newValue: "—" });
+    });
+    operationDiff.changed.forEach(({ left, right }: any) => {
+      if (left.labor_cost !== right.labor_cost) {
+        rows.push({
+          type: "Update",
+          item: `${left.operation_code} — Labor Cost`,
+          oldValue: `$${(left.labor_cost || 0).toFixed(2)}`,
+          newValue: `$${(right.labor_cost || 0).toFixed(2)}`,
+        });
+      }
+      if (left.machine_cost !== right.machine_cost) {
+        rows.push({
+          type: "Update",
+          item: `${left.operation_code} — Machine Cost`,
+          oldValue: `$${(left.machine_cost || 0).toFixed(2)}`,
+          newValue: `$${(right.machine_cost || 0).toFixed(2)}`,
+        });
+      }
+      if (left.overhead_cost !== right.overhead_cost) {
+        rows.push({
+          type: "Update",
+          item: `${left.operation_code} — Overhead Cost`,
+          oldValue: `$${(left.overhead_cost || 0).toFixed(2)}`,
+          newValue: `$${(right.overhead_cost || 0).toFixed(2)}`,
+        });
+      }
+    });
+    return rows;
+  };
+
+  const componentChangeRows = buildComponentChangeRows();
+  const operationChangeRows = buildOperationChangeRows();
+
+  const changeTypeBadgeClass = (type: ChangeRow["type"]) =>
+    type === "Add" ? "bg-green-600" : type === "Remove" ? "bg-destructive" : "bg-amber-600";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-6xl max-h-[90vh] overflow-y-auto">
@@ -283,217 +360,79 @@ const RevisionCompareDialog = ({ open, onOpenChange, revisions, itemCode }: Revi
                 </TabsTrigger>
               </TabsList>
 
-              <TabsContent value="components" className="mt-4">
-                <div className="border rounded-lg overflow-hidden">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Component</TableHead>
-                        <TableHead>Description</TableHead>
-                        <TableHead>
-                          Qty (Rev {leftBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Qty (Rev {rightBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Cost (Rev {leftBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Cost (Rev {rightBOM?.revision})
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {/* Added */}
-                      {componentDiff.added.map((comp: any) => (
-                        <TableRow key={`added-${comp.component}`} className="bg-green-50 dark:bg-green-950/20">
-                          <TableCell>
-                            <Badge className="bg-green-600">Added</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{comp.component}</TableCell>
-                          <TableCell>{comp.description}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="font-semibold text-green-600">{comp.quantity}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="font-semibold text-green-600">${(comp.unit_cost || 0).toFixed(2)}</TableCell>
-                        </TableRow>
-                      ))}
-                      {/* Removed */}
-                      {componentDiff.removed.map((comp: any) => (
-                        <TableRow key={`removed-${comp.component}`} className="bg-red-50 dark:bg-red-950/20">
-                          <TableCell>
-                            <Badge variant="destructive">Removed</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{comp.component}</TableCell>
-                          <TableCell>{comp.description}</TableCell>
-                          <TableCell className="line-through text-red-600">{comp.quantity}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="line-through text-red-600">${(comp.unit_cost || 0).toFixed(2)}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                        </TableRow>
-                      ))}
-                      {/* Changed */}
-                      {componentDiff.changed.map(({ left, right }: any) => (
-                        <TableRow key={`changed-${left.component}`} className="bg-amber-50 dark:bg-amber-950/20">
-                          <TableCell>
-                            <Badge className="bg-amber-600">Changed</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{left.component}</TableCell>
-                          <TableCell>{left.description}</TableCell>
-                          <TableCell className={left.quantity !== right.quantity ? "text-amber-600" : ""}>
-                            {left.quantity}
-                          </TableCell>
-                          <TableCell className={left.quantity !== right.quantity ? "font-semibold text-amber-600" : ""}>
-                            {right.quantity}
-                            {left.quantity !== right.quantity && (
-                              <span className="ml-1 text-xs">
-                                ({right.quantity > left.quantity ? "+" : ""}{right.quantity - left.quantity})
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className={left.unit_cost !== right.unit_cost ? "text-amber-600" : ""}>
-                            ${(left.unit_cost || 0).toFixed(2)}
-                          </TableCell>
-                          <TableCell className={left.unit_cost !== right.unit_cost ? "font-semibold text-amber-600" : ""}>
-                            ${(right.unit_cost || 0).toFixed(2)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {/* Unchanged */}
-                      {componentDiff.unchanged.map((comp: any) => (
-                        <TableRow key={`unchanged-${comp.component}`} className="opacity-60">
-                          <TableCell>
-                            <Badge variant="outline">Unchanged</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{comp.component}</TableCell>
-                          <TableCell>{comp.description}</TableCell>
-                          <TableCell>{comp.quantity}</TableCell>
-                          <TableCell>{comp.quantity}</TableCell>
-                          <TableCell>${(comp.unit_cost || 0).toFixed(2)}</TableCell>
-                          <TableCell>${(comp.unit_cost || 0).toFixed(2)}</TableCell>
-                        </TableRow>
-                      ))}
-                      {componentDiff.added.length + componentDiff.removed.length + componentDiff.changed.length + componentDiff.unchanged.length === 0 && (
+              <TabsContent value="components" className="mt-4 space-y-4">
+                <div>
+                  <h4 className="text-sm font-semibold mb-2">Change Details</h4>
+                  <div className="border rounded-lg overflow-hidden">
+                    <Table>
+                      <TableHeader>
                         <TableRow>
-                          <TableCell colSpan={7} className="text-center text-muted-foreground">
-                            No components to compare
-                          </TableCell>
+                          <TableHead>Change Type</TableHead>
+                          <TableHead>Item</TableHead>
+                          <TableHead>Old Value</TableHead>
+                          <TableHead>New Value</TableHead>
                         </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {componentChangeRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={4} className="text-center text-muted-foreground">
+                              No component changes between these revisions
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          componentChangeRows.map((row, idx) => (
+                            <TableRow key={idx}>
+                              <TableCell>
+                                <Badge className={changeTypeBadgeClass(row.type)}>{row.type}</Badge>
+                              </TableCell>
+                              <TableCell className="font-medium">{row.item}</TableCell>
+                              <TableCell className="text-muted-foreground">{row.oldValue}</TableCell>
+                              <TableCell className="font-medium">{row.newValue}</TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
               </TabsContent>
 
-              <TabsContent value="operations" className="mt-4">
-                <div className="border rounded-lg overflow-hidden">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Operation</TableHead>
-                        <TableHead>Description</TableHead>
-                        <TableHead>
-                          Labor (Rev {leftBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Labor (Rev {rightBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Total (Rev {leftBOM?.revision})
-                        </TableHead>
-                        <TableHead>
-                          Total (Rev {rightBOM?.revision})
-                        </TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {/* Added */}
-                      {operationDiff.added.map((op: any) => (
-                        <TableRow key={`added-${op.operation_code}`} className="bg-green-50 dark:bg-green-950/20">
-                          <TableCell>
-                            <Badge className="bg-green-600">Added</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{op.operation_code}</TableCell>
-                          <TableCell>{op.description}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="font-semibold text-green-600">${(op.labor_cost || 0).toFixed(2)}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="font-semibold text-green-600">
-                            ${((op.labor_cost || 0) + (op.machine_cost || 0) + (op.overhead_cost || 0)).toFixed(2)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {/* Removed */}
-                      {operationDiff.removed.map((op: any) => (
-                        <TableRow key={`removed-${op.operation_code}`} className="bg-red-50 dark:bg-red-950/20">
-                          <TableCell>
-                            <Badge variant="destructive">Removed</Badge>
-                          </TableCell>
-                          <TableCell className="font-medium">{op.operation_code}</TableCell>
-                          <TableCell>{op.description}</TableCell>
-                          <TableCell className="line-through text-red-600">${(op.labor_cost || 0).toFixed(2)}</TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                          <TableCell className="line-through text-red-600">
-                            ${((op.labor_cost || 0) + (op.machine_cost || 0) + (op.overhead_cost || 0)).toFixed(2)}
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">-</TableCell>
-                        </TableRow>
-                      ))}
-                      {/* Changed */}
-                      {operationDiff.changed.map(({ left, right }: any) => {
-                        const leftTotal = (left.labor_cost || 0) + (left.machine_cost || 0) + (left.overhead_cost || 0);
-                        const rightTotal = (right.labor_cost || 0) + (right.machine_cost || 0) + (right.overhead_cost || 0);
-                        return (
-                          <TableRow key={`changed-${left.operation_code}`} className="bg-amber-50 dark:bg-amber-950/20">
-                            <TableCell>
-                              <Badge className="bg-amber-600">Changed</Badge>
-                            </TableCell>
-                            <TableCell className="font-medium">{left.operation_code}</TableCell>
-                            <TableCell>{left.description}</TableCell>
-                            <TableCell className={left.labor_cost !== right.labor_cost ? "text-amber-600" : ""}>
-                              ${(left.labor_cost || 0).toFixed(2)}
-                            </TableCell>
-                            <TableCell className={left.labor_cost !== right.labor_cost ? "font-semibold text-amber-600" : ""}>
-                              ${(right.labor_cost || 0).toFixed(2)}
-                            </TableCell>
-                            <TableCell className={leftTotal !== rightTotal ? "text-amber-600" : ""}>
-                              ${leftTotal.toFixed(2)}
-                            </TableCell>
-                            <TableCell className={leftTotal !== rightTotal ? "font-semibold text-amber-600" : ""}>
-                              ${rightTotal.toFixed(2)}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                      {/* Unchanged */}
-                      {operationDiff.unchanged.map((op: any) => {
-                        const total = (op.labor_cost || 0) + (op.machine_cost || 0) + (op.overhead_cost || 0);
-                        return (
-                          <TableRow key={`unchanged-${op.operation_code}`} className="opacity-60">
-                            <TableCell>
-                              <Badge variant="outline">Unchanged</Badge>
-                            </TableCell>
-                            <TableCell className="font-medium">{op.operation_code}</TableCell>
-                            <TableCell>{op.description}</TableCell>
-                            <TableCell>${(op.labor_cost || 0).toFixed(2)}</TableCell>
-                            <TableCell>${(op.labor_cost || 0).toFixed(2)}</TableCell>
-                            <TableCell>${total.toFixed(2)}</TableCell>
-                            <TableCell>${total.toFixed(2)}</TableCell>
-                          </TableRow>
-                        );
-                      })}
-                      {operationDiff.added.length + operationDiff.removed.length + operationDiff.changed.length + operationDiff.unchanged.length === 0 && (
+              <TabsContent value="operations" className="mt-4 space-y-4">
+                <div>
+                  <h4 className="text-sm font-semibold mb-2">Change Details</h4>
+                  <div className="border rounded-lg overflow-hidden">
+                    <Table>
+                      <TableHeader>
                         <TableRow>
-                          <TableCell colSpan={7} className="text-center text-muted-foreground">
-                            No operations to compare
-                          </TableCell>
+                          <TableHead>Change Type</TableHead>
+                          <TableHead>Item</TableHead>
+                          <TableHead>Old Value</TableHead>
+                          <TableHead>New Value</TableHead>
                         </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {operationChangeRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={4} className="text-center text-muted-foreground">
+                              No operation changes between these revisions
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          operationChangeRows.map((row, idx) => (
+                            <TableRow key={idx}>
+                              <TableCell>
+                                <Badge className={changeTypeBadgeClass(row.type)}>{row.type}</Badge>
+                              </TableCell>
+                              <TableCell className="font-medium">{row.item}</TableCell>
+                              <TableCell className="text-muted-foreground">{row.oldValue}</TableCell>
+                              <TableCell className="font-medium">{row.newValue}</TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
               </TabsContent>
             </Tabs>

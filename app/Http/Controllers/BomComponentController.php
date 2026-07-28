@@ -19,17 +19,20 @@ class BomComponentController extends Controller
     }
 
     /**
-     * Active BOMs are immutable — changes require creating a new Draft
-     * revision instead. Returns a 403 response if the given BOM is Active,
-     * or null if the write should proceed.
+     * Only a Draft BOM can be edited — Active BOMs are immutable (create a
+     * new Draft revision instead) and Inactive BOMs are retained purely
+     * for history/traceability. Returns a 403 response if the given BOM
+     * isn't Draft, or null if the write should proceed.
      */
     private function blockIfBomActive(string $bomId)
     {
         $bom = BomHeader::where('user_id', auth()->id())->find($bomId);
 
-        if ($bom && $bom->status === 'Active') {
+        if ($bom && $bom->status !== 'Draft') {
             return response()->json([
-                'message' => 'This BOM is Active and cannot be edited directly. Create a new revision instead.',
+                'message' => $bom->status === 'Active'
+                    ? 'This BOM is Active and cannot be edited directly. Create a new revision instead.'
+                    : 'This BOM is Inactive and cannot be edited — it is retained for history only.',
             ], 403);
         }
 
