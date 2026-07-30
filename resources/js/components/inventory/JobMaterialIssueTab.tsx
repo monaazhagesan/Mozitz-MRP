@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Plus, Search, FileText, Loader2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import axios from "axios";
-import { explodeBomToMaterials } from "@/lib/bomExplosion";
+import { explodeBomWithSubAssemblies } from "@/lib/bomExplosion";
 
 interface MaterialIssueHistoryItem {
   id: string;
@@ -32,6 +32,10 @@ interface BomIssueRow {
   onHand: number;
   remainingToIssue: number;
   issueQty: string;
+  // A Manufacturing Component shown for traceability (which sub-assembly
+  // the materials below it belong to) — it was never reserved as stock
+  // for this job, so it can't be issued itself; only real materials can.
+  isSubAssembly: boolean;
 }
 
 interface SelectedJob {
@@ -45,9 +49,13 @@ const TERMINAL_JOB_STATUSES = ["Completed", "Closed", "Cancelled", "Ready for Di
 
 interface JobMaterialIssueTabProps {
   isActive?: boolean;
+  // Deep-link support: when set (e.g. arriving from Planning's "Issue
+  // Materials" prompt), auto-opens the New Issue dialog and looks up this
+  // job immediately instead of requiring the user to type the job number.
+  prefillJobNumber?: string | null;
 }
 
-export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabProps) {
+export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobMaterialIssueTabProps) {
   const { toast } = useToast();
 
   const [issues, setIssues] = useState<MaterialIssueHistoryItem[]>([]);
@@ -151,20 +159,36 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
       const jobQty = Number(foundJob.start) || 1;
       const assembly = foundJob.assembly;
 
-      // Fully exploded down to leaf Raw Material/Consumable requirements —
-      // a multi-level assembly's direct components are often themselves
-      // Manufacturing Components with their own BOM, so a flat one-level
-      // fetch here would only ever show those MCs and never the actual
-      // materials to issue against the job.
+      // Fully exploded down to leaf Raw Material/Consumable requirements,
+      // with each Manufacturing Component kept as its own informational
+      // row right above the materials it needs (same treatment as the
+      // Create Job dialog) — a multi-level assembly's direct components
+      // are often themselves Manufacturing Components with their own BOM,
+      // so a flat one-level fetch here would only ever show those MCs and
+      // never the actual materials to issue against the job.
+      // Rows are merged by item code (separately within sub-assemblies vs
+      // materials) — this table keys/edits rows by item code and
+      // validates Issue Qty against a single shared on-hand/remaining-to-
+      // issue figure per code, so two separate rows for the same item
+      // would both let the user enter a quantity against the same
+      // underlying stock, risking issuing more than was actually reserved
+      // for the job (this can happen whenever the same material, or the
+      // same sub-assembly, is pulled in from more than one place in the tree).
       let components: any[] = [];
       if (assembly) {
-        const materials = await explodeBomToMaterials(assembly);
-        components = materials.map((m) => ({
-          component: m.component,
-          description: m.description,
-          uom: m.uom,
-          quantity: m.quantityPerUnit,
-        }));
+        const materials = await explodeBomWithSubAssemblies(assembly);
+        const subIndex = new Map<string, number>();
+        const materialIndex = new Map<string, number>();
+        materials.forEach((m) => {
+          const index = m.isSubAssembly ? subIndex : materialIndex;
+          const idx = index.get(m.component);
+          if (idx !== undefined) {
+            components[idx].quantity += m.quantityPerUnit;
+          } else {
+            index.set(m.component, components.length);
+            components.push({ component: m.component, description: m.description, uom: m.uom, quantity: m.quantityPerUnit, isSubAssembly: m.isSubAssembly });
+          }
+        });
       }
 
       setJob({
@@ -206,6 +230,7 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
         onHand: onHandMap.get(c.component) || 0,
         remainingToIssue: remainingMap.get(c.component) || 0,
         issueQty: "0",
+        isSubAssembly: !!c.isSubAssembly,
       }));
 
       setRows(newRows);
@@ -216,6 +241,22 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
       setLookingUp(false);
     }
   };
+
+  const prefilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isActive || !prefillJobNumber || prefilledRef.current === prefillJobNumber) return;
+    prefilledRef.current = prefillJobNumber;
+    resetForm();
+    setJobNoInput(prefillJobNumber);
+    setDialogOpen(true);
+  }, [isActive, prefillJobNumber]);
+
+  useEffect(() => {
+    if (dialogOpen && jobNoInput === prefillJobNumber && prefillJobNumber && !job) {
+      handleLookupJob();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogOpen, jobNoInput]);
 
   const updateIssueQty = (itemCode: string, value: string) => {
     setRows((prev) => prev.map((r) => (r.itemCode === itemCode ? { ...r, issueQty: value } : r)));
@@ -259,7 +300,7 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
     }
 
     const items = rows
-      .filter((r) => Number(r.issueQty) > 0)
+      .filter((r) => !r.isSubAssembly && Number(r.issueQty) > 0)
       .map((r) => ({
         item_code: r.itemCode,
         item_name: r.itemName,
@@ -437,6 +478,7 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
                         <TableRow className="bg-muted/50">
                           <TableHead>Material</TableHead>
                           <TableHead>Item Code</TableHead>
+                          <TableHead>Type</TableHead>
                           <TableHead>UOM</TableHead>
                           <TableHead className="text-right">Required Qty</TableHead>
                           <TableHead className="text-right">On-Hand Qty</TableHead>
@@ -448,25 +490,37 @@ export default function JobMaterialIssueTab({ isActive }: JobMaterialIssueTabPro
                         {rows.map((row) => {
                           const err = rowError(row);
                           return (
-                            <TableRow key={row.itemCode} className={err ? "bg-destructive/10" : ""}>
+                            <TableRow
+                              key={row.itemCode}
+                              className={err ? "bg-destructive/10" : row.isSubAssembly ? "bg-muted/30" : ""}
+                            >
                               <TableCell>{row.itemName}</TableCell>
                               <TableCell className="font-mono">{row.itemCode}</TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className="text-xs">
+                                  {row.isSubAssembly ? "Sub-Assembly" : "Material"}
+                                </Badge>
+                              </TableCell>
                               <TableCell>{row.uom}</TableCell>
                               <TableCell className="text-right">{row.requiredQty}</TableCell>
                               <TableCell className="text-right">{row.onHand}</TableCell>
-                              <TableCell className="text-right">{row.remainingToIssue}</TableCell>
+                              <TableCell className="text-right">{row.isSubAssembly ? "—" : row.remainingToIssue}</TableCell>
                               <TableCell className="text-right">
-                                <div className="flex flex-col items-end gap-1">
-                                  <Input
-                                    type="number"
-                                    min={0}
-                                    max={Math.min(row.onHand, row.remainingToIssue)}
-                                    value={row.issueQty}
-                                    onChange={(e) => updateIssueQty(row.itemCode, e.target.value)}
-                                    className="w-24 text-right"
-                                  />
-                                  {err && <span className="text-xs text-destructive">{err}</span>}
-                                </div>
+                                {row.isSubAssembly ? (
+                                  <span className="text-xs text-muted-foreground">Not issued directly</span>
+                                ) : (
+                                  <div className="flex flex-col items-end gap-1">
+                                    <Input
+                                      type="number"
+                                      min={0}
+                                      max={Math.min(row.onHand, row.remainingToIssue)}
+                                      value={row.issueQty}
+                                      onChange={(e) => updateIssueQty(row.itemCode, e.target.value)}
+                                      className="w-24 text-right"
+                                    />
+                                    {err && <span className="text-xs text-destructive">{err}</span>}
+                                  </div>
+                                )}
                               </TableCell>
                             </TableRow>
                           );

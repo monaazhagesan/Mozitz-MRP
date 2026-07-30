@@ -1,16 +1,28 @@
 import { useState, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import Layout from "@/components/Layout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogTitle, DialogHeader } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Search, Eye, Play, CheckCircle, Clock, Factory, ArrowRight, AlertTriangle, XCircle, History } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/hooks/useAuth";
+import { hasAnyMaterialIssued } from "@/lib/jobMaterialCheck";
 import axios from "axios";
 
 // Fixed reason codes for a delay log — no master table for this yet, matches
@@ -98,6 +110,7 @@ interface MoveTransactionRecord {
 const ShopFloor = () => {
   const { toast } = useToast();
   const { user, hasPermission } = useAuth();
+  const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const hasInitializedRef = useRef(false);
@@ -110,6 +123,19 @@ const ShopFloor = () => {
 
   const [selectedJob, setSelectedJob] = useState<any>(null);
   const [isJobMoveDialogOpen, setIsJobMoveDialogOpen] = useState(false);
+
+  // Warns before the first Start on a job that hasn't had any materials
+  // issued yet — mirrors Planning.tsx's Released -> In Progress warning so
+  // the same check applies whether production is started from the Planning
+  // status dropdown or here on the shop floor (entering a production qty
+  // and clicking Start used to flip the job straight to "In Progress" with
+  // no check at all, since this page posts job_status directly to
+  // /api/job-moves/update instead of going through handleJobStatusChange).
+  const [materialWarning, setMaterialWarning] = useState<{
+    open: boolean;
+    seq: number;
+    qty: number;
+  }>({ open: false, seq: 0, qty: 0 });
 
   // Move quantities state for each operation
   const [moveQuantities, setMoveQuantities] = useState<{ [seq: number]: MoveQuantity }>({});
@@ -284,6 +310,27 @@ const ShopFloor = () => {
   return "Released";
 };
 
+  // JobController::updateMoves always saves the move + audit log, but if the
+  // requested job_status was Ready for Dispatch/Completed and materials
+  // aren't fully issued (or an operation isn't complete) it holds the status
+  // field back instead of silently completing the job — see status_hold in
+  // that endpoint's response. Surfaced here as its own toast so it isn't
+  // missed among the normal "Success" ones. Returns true if a hold was shown.
+  const notifyStatusHold = (data: any) => {
+    const hold = data?.status_hold;
+    if (!hold) return false;
+
+    toast({
+      title: "Job status not advanced",
+      description:
+        Array.isArray(hold.details) && hold.details.length > 0
+          ? `${hold.message} ${hold.details.join("; ")}`
+          : hold.message,
+      variant: "destructive",
+    });
+    return true;
+  };
+
   // Handle Move Transaction - moves quantities through the workflow
   // Flow: In Queue -> Running -> To Move -> Next Operation's In Queue (or Completed if last)
   const handleMoveTransaction = async () => {
@@ -421,10 +468,12 @@ const ShopFloor = () => {
 
       setMoveQuantities(rebuilt);
 
-      toast({
-        title: "Success",
-        description: "Move + Transactions saved successfully",
-      });
+      if (!notifyStatusHold(res.data)) {
+        toast({
+          title: "Success",
+          description: "Move + Transactions saved successfully",
+        });
+      }
     } catch (err: any) {
       console.error(err);
 
@@ -437,7 +486,7 @@ const ShopFloor = () => {
   };
 
   // Move from In Queue to Running
-  const handleMoveToRunning = async (seq: number, qty: number) => {
+  const handleMoveToRunning = async (seq: number, qty: number, skipMaterialCheck = false) => {
     if (!selectedJob) return;
 
     const current = moveQuantities[seq];
@@ -455,6 +504,18 @@ const ShopFloor = () => {
         variant: "destructive",
       });
       return;
+    }
+
+    // Released (stored as "Pending") -> In Progress: same soft warning as
+    // Planning.tsx's status dropdown. Never blocks — "Continue Anyway"
+    // always proceeds — this is just making sure starting production from
+    // the shop floor surfaces the same nudge as starting it from Planning.
+    if (!skipMaterialCheck && selectedJob.status === "Pending") {
+      const issued = await hasAnyMaterialIssued(selectedJob.job_number);
+      if (!issued) {
+        setMaterialWarning({ open: true, seq, qty: startQty });
+        return;
+      }
     }
 
     const updated = {
@@ -753,10 +814,12 @@ const ShopFloor = () => {
       setIsRejectDialogOpen(false);
       setRejectReason("");
 
-      toast({
-        title: "Success",
-        description: "Rejection recorded and remaining quantity moved forward",
-      });
+      if (!notifyStatusHold(res.data)) {
+        toast({
+          title: "Success",
+          description: "Rejection recorded and remaining quantity moved forward",
+        });
+      }
     } catch (err: any) {
       console.error(err);
       toast({
@@ -855,7 +918,7 @@ const ShopFloor = () => {
     try {
       const jobStatus = calculateJobStatus(newQuantities, selectedJob);
 
-      await axios.post("/api/job-moves/update", {
+      const res = await axios.post("/api/job-moves/update", {
         job_id: selectedJob.id,
         moves: movesPayload,
         transactions: txnPayloads,
@@ -890,10 +953,12 @@ const ShopFloor = () => {
       setIsScrapDialogOpen(false);
       setScrapReason("");
 
-      toast({
-        title: "Success",
-        description: "Scrapped quantities recorded.",
-      });
+      if (!notifyStatusHold(res.data)) {
+        toast({
+          title: "Success",
+          description: "Scrapped quantities recorded.",
+        });
+      }
     } catch (err: any) {
       console.error(err);
       toast({
@@ -1003,6 +1068,41 @@ const ShopFloor = () => {
             </div>
           </div>
         </div>
+
+        {/* No-materials-issued warning, shown before the first Start on a
+            Released job — mirrors Planning.tsx's status-dropdown warning */}
+        <AlertDialog open={materialWarning.open} onOpenChange={(open) => setMaterialWarning((prev) => ({ ...prev, open }))}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>No materials issued yet</AlertDialogTitle>
+              <AlertDialogDescription>
+                No materials have been issued for this production job ({selectedJob?.job_number}). Do you want to continue?
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const jobNumber = selectedJob?.job_number;
+                  setMaterialWarning((prev) => ({ ...prev, open: false }));
+                  navigate(`/inventory?tab=issues&job=${encodeURIComponent(jobNumber)}`);
+                }}
+              >
+                Issue Materials
+              </Button>
+              <AlertDialogAction
+                onClick={() => {
+                  const { seq, qty } = materialWarning;
+                  setMaterialWarning((prev) => ({ ...prev, open: false }));
+                  handleMoveToRunning(seq, qty, true);
+                }}
+              >
+                Continue Anyway
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* Filters */}
         <Card>

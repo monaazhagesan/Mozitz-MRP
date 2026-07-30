@@ -49,6 +49,16 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -94,6 +104,13 @@ const generateJobNumber = (jobs: any[]) => {
 
   return `JOB-${String(maxNumber + 1).padStart(6, "0")}`;
 };
+
+// "Pending" is the real stored job status everywhere (DB, comparisons,
+// TERMINAL_STATUSES, etc.) — this only changes how it's displayed to the
+// user, who knows the same stage as "Released" (materials reserved, not
+// yet started). Never compare against this label; compare against the
+// real "Pending" value.
+const statusLabel = (status: string) => (status === "Pending" ? "Released" : status);
 
 const Planning = () => {
   const { toast } = useToast();
@@ -1258,7 +1275,35 @@ const handleOpenJobDialog = async () => {
   }
 };
 
-const handleJobStatusChange = async (jobId: string, newStatus: string) => {
+// Any issued qty > 0 recorded against this job number counts — this is
+// intentionally a soft "has anything at all been issued" check, not a
+// completeness check (that's the hard gate the backend enforces before
+// Ready for Dispatch/Completed). Fails open (returns true, i.e. "don't
+// warn") on a lookup error so a transient network issue can't block a
+// normal status change.
+const hasAnyMaterialIssued = async (jobNumber: string): Promise<boolean> => {
+  try {
+    const res = await axios.get("/api/material-issues");
+    const allIssues = Array.isArray(res.data) ? res.data : res.data?.data || [];
+    return allIssues.some(
+      (i: any) =>
+        i.issue_type === "job" &&
+        i.reference_no === jobNumber &&
+        (i.items || []).some((it: any) => Number(it.issued_qty) > 0)
+    );
+  } catch {
+    return true;
+  }
+};
+
+const [materialWarning, setMaterialWarning] = useState<{
+  open: boolean;
+  jobId: string;
+  jobNumber: string;
+  newStatus: string;
+}>({ open: false, jobId: "", jobNumber: "", newStatus: "" });
+
+const handleJobStatusChange = async (jobId: string, newStatus: string, skipMaterialCheck = false) => {
   console.log("========== JOB STATUS CHANGE START ==========");
   console.log("Job ID:", jobId);
   console.log("New Status:", newStatus);
@@ -1281,6 +1326,17 @@ const handleJobStatusChange = async (jobId: string, newStatus: string) => {
       variant: "destructive",
     });
     return;
+  }
+
+  // Released (stored as "Pending") -> In Progress: warn if nothing has
+  // been issued yet, but never block — production can legitimately start
+  // with setup/tooling/inspection before materials are physically issued.
+  if (!skipMaterialCheck && previousStatus === "Pending" && newStatus === "In Progress") {
+    const issued = await hasAnyMaterialIssued(job.job_number);
+    if (!issued) {
+      setMaterialWarning({ open: true, jobId, jobNumber: job.job_number, newStatus });
+      return;
+    }
   }
 
   // Note: releasing reserved stock on Cancelled/Closed/Completed is now
@@ -1417,12 +1473,21 @@ const handleJobStatusChange = async (jobId: string, newStatus: string) => {
   } catch (error: any) {
     console.error("Job Status Update Error:", error);
 
+    // The final-stage gate (JobController::update's validateJobReadyForFinalStage)
+    // returns a `details` array naming exactly which components/operations
+    // aren't ready yet — show that alongside the summary message instead
+    // of just the generic one-liner.
+    const details = error.response?.data?.details;
+    const baseMessage =
+      error.response?.data?.message ||
+      error.response?.data?.error ||
+      "Failed to update job status";
+
     toast({
       title: "Error",
-      description:
-        error.response?.data?.message ||
-        error.response?.data?.error ||
-        "Failed to update job status",
+      description: Array.isArray(details) && details.length > 0
+        ? `${baseMessage} ${details.join("; ")}`
+        : baseMessage,
       variant: "destructive",
     });
   }
@@ -1511,7 +1576,12 @@ if (!newJobData.completionDate) {
         class: newJobData.jobClass || "Standard",
         type: newJobData.jobType || "Standard",
         uom: newJobData.uom || "Ea",
-        status: "Pending",
+        // "Released" is the dialog's own label for the same stage the rest
+        // of the app stores as "Pending" — translate at the API boundary
+        // so every other status comparison in the app keeps working
+        // unchanged. Any other selection (a job logged as already further
+        // along) passes through as-is.
+        status: newJobData.status === "Released" ? "Pending" : (newJobData.status || "Pending"),
         priority: newJobData.priority || "Medium",
         start: newJobData.quantity,
         alternate: newJobData.alternate || "",
@@ -1896,6 +1966,42 @@ const handleFindJobs = useCallback(
           calculatePendingJobQty={calculatePendingJobQty}
         />
 
+        <AlertDialog
+          open={materialWarning.open}
+          onOpenChange={(open) => !open && setMaterialWarning((prev) => ({ ...prev, open: false }))}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>No materials issued yet</AlertDialogTitle>
+              <AlertDialogDescription>
+                No materials have been issued for this production job ({materialWarning.jobNumber}). Do you want to continue?
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const jobNumber = materialWarning.jobNumber;
+                  setMaterialWarning((prev) => ({ ...prev, open: false }));
+                  navigate(`/inventory?tab=issues&job=${encodeURIComponent(jobNumber)}`);
+                }}
+              >
+                Issue Materials
+              </Button>
+              <AlertDialogAction
+                onClick={() => {
+                  const { jobId, newStatus } = materialWarning;
+                  setMaterialWarning((prev) => ({ ...prev, open: false }));
+                  handleJobStatusChange(jobId, newStatus, true);
+                }}
+              >
+                Continue Anyway
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
         {/* Main Jobs List Card */}
         <Card>
           <CardHeader>
@@ -1922,7 +2028,7 @@ const handleFindJobs = useCallback(
                 )}
                 {jobs.length > 0 && (
                   <p className="text-sm text-muted-foreground">
-                    {jobs.length} job(s) • {jobs.filter((j: any) => j.status === "Pending").length} pending •{" "}
+                    {jobs.length} job(s) • {jobs.filter((j: any) => j.status === "Pending").length} released •{" "}
                     {jobs.filter((j: any) => j.priority === "High").length} high priority
                   </p>
                 )}
@@ -2014,7 +2120,7 @@ const handleFindJobs = useCallback(
                             }
                             className="text-[11px] whitespace-nowrap"
                           >
-                            {job.status}
+                            {statusLabel(job.status)}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right text-sm text-muted-foreground">
@@ -2030,7 +2136,7 @@ const handleFindJobs = useCallback(
                                 <SelectValue placeholder="Select status" />
                               </SelectTrigger>
                               <SelectContent>
-                                <SelectItem value="Pending">Pending</SelectItem>
+                                <SelectItem value="Pending">Released</SelectItem>
                                 <SelectItem value="In Progress">In Progress</SelectItem>
                                 <SelectItem value="Ready for Dispatch">Ready for Dispatch</SelectItem>
                                 <SelectItem value="Completed">Completed</SelectItem>
@@ -2124,7 +2230,7 @@ const handleFindJobs = useCallback(
                           }
                           className="text-[11px] shrink-0"
                         >
-                          {job.status}
+                          {statusLabel(job.status)}
                         </Badge>
                       </div>
                     </CardHeader>
@@ -2217,7 +2323,7 @@ const handleFindJobs = useCallback(
                               <SelectValue placeholder="Select status" />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="Pending">Pending</SelectItem>
+                              <SelectItem value="Pending">Released</SelectItem>
                               <SelectItem value="In Progress">In Progress</SelectItem>
                               <SelectItem value="Ready for Dispatch">Ready for Dispatch</SelectItem>
                               <SelectItem value="Completed">Completed</SelectItem>

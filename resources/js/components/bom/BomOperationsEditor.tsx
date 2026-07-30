@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, forwardRef, useImperativeHandle } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ArrowUp, ArrowDown, Plus, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import type { NewOperationRow, OperationMasterRow } from "./types";
+import type { NewOperationRow, OperationMasterRow, PendingRowEditorHandle } from "./types";
 
 interface BomOperationsEditorProps {
   rows: NewOperationRow[];
@@ -16,7 +16,10 @@ interface BomOperationsEditorProps {
   readOnly?: boolean;
 }
 
-export function BomOperationsEditor({ rows, onRowsChange, operationsMaster, readOnly }: BomOperationsEditorProps) {
+export const BomOperationsEditor = forwardRef<PendingRowEditorHandle<NewOperationRow>, BomOperationsEditorProps>(function BomOperationsEditor(
+  { rows, onRowsChange, operationsMaster, readOnly },
+  ref
+) {
   const { toast } = useToast();
   const [operationPick, setOperationPick] = useState({
     operation_code: "", department: "", setup_time: 0, run_time: 0, labor_cost: 0, qc_required: false,
@@ -41,6 +44,34 @@ export function BomOperationsEditor({ rows, onRowsChange, operationsMaster, read
     }]);
     setOperationPick({ operation_code: "", department: "", setup_time: 0, run_time: 0, labor_cost: 0, qc_required: false });
   };
+
+  // Lets the parent's Save handler commit whatever is sitting in the "Add
+  // Operation" fields but was never explicitly added via "Add Row" —
+  // without this, a filled-in-but-not-added operation is silently
+  // discarded on save, which is exactly what made a correctly-filled-in
+  // operation vanish and the BOM stay stuck on "no operations". Returns
+  // the up-to-date rows array synchronously (onRowsChange alone wouldn't
+  // be reflected in `rows` until the next render).
+  useImperativeHandle(ref, () => ({
+    flushPending: () => {
+      if (!operationPick.operation_code || operationPick.run_time <= 0) return rows;
+      const nextSeq = (rows.reduce((m, r) => Math.max(m, r.operation_seq), 0) || 0) + 10;
+      const nextRows = [...rows, {
+        tempId: crypto.randomUUID(),
+        operation_seq: nextSeq,
+        operation_code: operationPick.operation_code,
+        department: operationPick.department,
+        work_center: operationPick.department,
+        setup_time: operationPick.setup_time,
+        run_time: operationPick.run_time,
+        labor_cost: operationPick.labor_cost,
+        qc_required: operationPick.qc_required,
+      }];
+      onRowsChange(nextRows);
+      setOperationPick({ operation_code: "", department: "", setup_time: 0, run_time: 0, labor_cost: 0, qc_required: false });
+      return nextRows;
+    },
+  }));
 
   const removeOperationRow = (tempId: string) => onRowsChange(rows.filter(r => r.tempId !== tempId));
 
@@ -164,4 +195,4 @@ export function BomOperationsEditor({ rows, onRowsChange, operationsMaster, read
       )}
     </div>
   );
-}
+});

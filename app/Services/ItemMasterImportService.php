@@ -36,7 +36,7 @@ class ItemMasterImportService
         if (empty($data['item_type'])) {
             $errors[] = 'Item Type is required';
         } elseif (!in_array($data['item_type'], self::ALLOWED_ITEM_TYPES, true)) {
-            $errors[] = 'Item Type must be one of: ' . implode(', ', self::ALLOWED_ITEM_TYPES);
+            $errors[] = $this->itemTypeErrorMessage($data['item_type']);
         }
 
         if (empty($data['uom'])) {
@@ -64,6 +64,37 @@ class ItemMasterImportService
         }
 
         return $errors;
+    }
+
+    // Turns a rejected Item Type value into a message that tells the
+    // customer exactly what to fix, rather than just listing every valid
+    // option — this catches the two mistakes that actually show up in
+    // practice: a near-miss spelling (missing the "(RM)"/"(MC)" suffix,
+    // wrong case) and pasting a Procurement Type value into the wrong
+    // column.
+    private function itemTypeErrorMessage(string $value): string
+    {
+        $trimmed = trim($value);
+        $allowedList = implode(', ', self::ALLOWED_ITEM_TYPES);
+
+        // Same text minus a parenthetical suffix and case — e.g. "Raw
+        // Material" vs "Raw Material (RM)", or "raw material (rm)".
+        $stripParens = fn (string $s) => trim(strtolower(preg_replace('/\s*\([^)]*\)\s*/', '', $s)));
+        $normalized = $stripParens($trimmed);
+
+        foreach (self::ALLOWED_ITEM_TYPES as $allowed) {
+            if ($normalized !== '' && $normalized === $stripParens($allowed) && $trimmed !== $allowed) {
+                return "Item Type '{$trimmed}' isn't quite right — did you mean \"{$allowed}\"? Item Type must be exactly one of: {$allowedList}";
+            }
+        }
+
+        // Procurement Type values, not Item Type values — a common
+        // copy-paste-into-the-wrong-column mistake.
+        if (in_array(strtolower($trimmed), ['manufactured', 'purchased'], true)) {
+            return "'{$trimmed}' is a Procurement Type value, not an Item Type — check it's in the \"Procurement Type\" column, not \"Item Type\". Item Type must be one of: {$allowedList}";
+        }
+
+        return "Item Type must be one of: {$allowedList}";
     }
 
     // Applies one parsed row onto a (new or existing) InventoryStock model

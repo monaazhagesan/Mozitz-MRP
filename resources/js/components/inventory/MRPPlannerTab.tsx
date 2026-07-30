@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
@@ -58,7 +58,7 @@ import ItemTransactionsTab from "@/components/inventory/ItemTransactionsTab";
 import { ClipboardList, Lock } from "lucide-react";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
 import { BomOperationsEditor } from "@/components/bom/BomOperationsEditor";
-import type { NewMaterialRow, NewOperationRow } from "@/components/bom/types";
+import type { NewMaterialRow, NewOperationRow, PendingRowEditorHandle } from "@/components/bom/types";
 
 
 type MRPItem = {
@@ -411,9 +411,11 @@ type AddItemDialogProps = {
 
   materialRows: NewMaterialRow[];
 setMaterialRows: React.Dispatch<React.SetStateAction<NewMaterialRow[]>>;
+  materialsEditorRef: React.RefObject<PendingRowEditorHandle<NewMaterialRow>>;
 
   operationRows: NewOperationRow[];
 setOperationRows: React.Dispatch<React.SetStateAction<NewOperationRow[]>>;
+  operationsEditorRef: React.RefObject<PendingRowEditorHandle<NewOperationRow>>;
   operationsMaster: OperationMaster[];
 
   // Status of the Product's existing BOM (if any) as of when the dialog was
@@ -452,8 +454,10 @@ function AddItemDialog({
   receiptType,
   materialRows,
 setMaterialRows,
+materialsEditorRef,
 operationRows,
 setOperationRows,
+operationsEditorRef,
 operationsMaster,
 editingBomStatus,
 activateBomNow,
@@ -891,6 +895,7 @@ const netRequirement = Math.max(
               </div>
 
               <BomMaterialsEditor
+                ref={materialsEditorRef}
                 rows={materialRows}
                 onRowsChange={setMaterialRows}
                 inventoryItems={items
@@ -956,6 +961,7 @@ const netRequirement = Math.max(
               </div>
 
               <BomOperationsEditor
+                ref={operationsEditorRef}
                 rows={operationRows}
                 onRowsChange={setOperationRows}
                 operationsMaster={operationsMaster.map((o) => ({ operation_name: o.operation_name, department: o.department }))}
@@ -1232,6 +1238,10 @@ const [selectedItem, setSelectedItem] = useState<any | null>(null);
 
 const [materialRows, setMaterialRows] = useState<NewMaterialRow[]>([]);
 const [operationRows, setOperationRows] = useState<NewOperationRow[]>([]);
+// Lets the Save handler pull in a filled-but-not-yet-"Add Row"-ed material/
+// operation before building the save payload — see PendingRowEditorHandle.
+const materialsEditorRef = useRef<PendingRowEditorHandle<NewMaterialRow>>(null);
+const operationsEditorRef = useRef<PendingRowEditorHandle<NewOperationRow>>(null);
 const [operationsMaster, setOperationsMaster] = useState<OperationMaster[]>([]);
 const [editingBomId, setEditingBomId] = useState<string | null>(null);
 const [editingBomStatus, setEditingBomStatus] = useState<"Draft" | "Active" | null>(null);
@@ -1809,6 +1819,14 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   try {
     let bomIdToMaybeActivate: string | null = null;
 
+    // Commit anything sitting in the Add Material/Add Operation picker
+    // fields that was never explicitly added via "Add Row" — otherwise a
+    // fully-filled-in row typed right before clicking Save is silently
+    // dropped, which is exactly what left a BOM stuck with zero operations
+    // and unable to activate despite the form looking complete.
+    const finalMaterialRows = materialsEditorRef.current?.flushPending() ?? materialRows;
+    const finalOperationRows = operationsEditorRef.current?.flushPending() ?? operationRows;
+
     // =========================
     // CREATE NEW ITEM FLOW
     // =========================
@@ -1818,7 +1836,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
       const itemType = editing.item_type || payload.item_type;
 
-      if (MANUFACTURED_ITEM_TYPES.includes(itemType) && materialRows.length > 0) {
+      if (MANUFACTURED_ITEM_TYPES.includes(itemType) && finalMaterialRows.length > 0) {
         const bomHeaderRes = await axios.post("/api/bom-headers", {
           item_type: itemType,
           item_code: createdItem.item_code,
@@ -1836,7 +1854,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
         await axios.post(
           "/api/bom-components/bulk",
-          materialRows.map((row) => ({
+          finalMaterialRows.map((row) => ({
             bom_id: String(bomHeaderId),
             component: row.component,
             description: row.description || row.component,
@@ -1846,7 +1864,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
           }))
         );
 
-        await saveBomOperations(String(bomHeaderId), operationRows);
+        await saveBomOperations(String(bomHeaderId), finalOperationRows);
         bomIdToMaybeActivate = String(bomHeaderId);
       }
 
@@ -1869,8 +1887,8 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
       editing.item_code,
       editing.item_name || editing.item_code,
       stockUom || editing.uom || "Nos",
-      materialRows,
-      operationRows,
+      finalMaterialRows,
+      finalOperationRows,
       editing.item_type || "Product"
     );
   }
@@ -1879,7 +1897,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     // =========================
     // ACTIVATE BOM (if requested and possible)
     // =========================
-    if (bomIdToMaybeActivate && activateBomNow && operationRows.length > 0) {
+    if (bomIdToMaybeActivate && activateBomNow && finalOperationRows.length > 0) {
       try {
         await axios.post(`/api/bom-headers/${bomIdToMaybeActivate}/activate`);
       } catch (activateError: any) {
@@ -2361,8 +2379,10 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 
   materialRows={materialRows}
 setMaterialRows={setMaterialRows}
+materialsEditorRef={materialsEditorRef}
 operationRows={operationRows}
 setOperationRows={setOperationRows}
+operationsEditorRef={operationsEditorRef}
 operationsMaster={operationsMaster}
 editingBomStatus={editingBomStatus}
 activateBomNow={activateBomNow}

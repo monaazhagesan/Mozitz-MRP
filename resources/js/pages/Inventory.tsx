@@ -39,7 +39,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useState, useRef, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import StatCard from "@/components/StatCard";
 import { GripVertical } from "lucide-react";
@@ -150,12 +150,18 @@ const mapApiItemToItem = (
 
 const Inventory = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [open, setOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [viewDetailsOpen, setViewDetailsOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
-  const [activeTab, setActiveTab] = useState("inventory");
+  // Lets another page (e.g. Planning's "Issue Materials" prompt on a
+  // Released -> In Progress job with nothing issued yet) deep-link
+  // straight into the Job Material Issues tab for a specific job via
+  // ?tab=issues&job=<job_number>.
+  const [activeTab, setActiveTab] = useState(searchParams.get("tab") === "issues" ? "issues" : "inventory");
+  const prefillIssueJobNumber = searchParams.get("tab") === "issues" ? searchParams.get("job") : null;
   const [filterTab, setFilterTab] = useState("all");
   const [allocationDialogOpen, setAllocationDialogOpen] = useState(false);
   const [selectedItemForAllocation, setSelectedItemForAllocation] = useState<Item | null>(null);
@@ -1545,7 +1551,7 @@ const handleBulkDeallocate = async () => {
           </TabsContent>
 
           <TabsContent value="issues" className="mt-4">
-            <JobMaterialIssueTab isActive={activeTab === "issues"} />
+            <JobMaterialIssueTab isActive={activeTab === "issues"} prefillJobNumber={prefillIssueJobNumber} />
           </TabsContent>
 
         </Tabs>

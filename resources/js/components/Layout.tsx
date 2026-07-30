@@ -157,6 +157,7 @@ const Layout = ({ children }: LayoutProps) => {
       items: [
         { name: "PO Approval", href: "/approvals/po-approval", icon: CheckSquare },
         { name: "Invoice Approval", href: "/approvals/invoice-approval", icon: CheckSquare },
+        { name: "BOM Approval", href: "/approvals/bom-approval", icon: CheckSquare },
       ],
     },
   ];

@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useState, forwardRef, useImperativeHandle } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ArrowUp, ArrowDown, Plus, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import type { NewMaterialRow, InventoryItemOption } from "./types";
+import type { NewMaterialRow, InventoryItemOption, PendingRowEditorHandle } from "./types";
 
 const stockColor = (stock: number, need: number) => {
   if (stock <= 0 || stock < need) return "text-red-600";
@@ -25,7 +25,10 @@ interface BomMaterialsEditorProps {
   excludeItemCode?: string;
 }
 
-export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, readOnly, excludeItemCode }: BomMaterialsEditorProps) {
+export const BomMaterialsEditor = forwardRef<PendingRowEditorHandle<NewMaterialRow>, BomMaterialsEditorProps>(function BomMaterialsEditor(
+  { rows, onRowsChange, inventoryItems, stock, readOnly, excludeItemCode },
+  ref
+) {
   const { toast } = useToast();
   const [materialPick, setMaterialPick] = useState({ code: "", quantity: 1, scrap_percent: 0 });
 
@@ -51,6 +54,34 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
     }]);
     setMaterialPick({ code: "", quantity: 1, scrap_percent: 0 });
   };
+
+  // Lets the parent's Save handler commit whatever is sitting in the "Add
+  // Material" fields but was never explicitly added via "Add Row" — without
+  // this, a filled-in-but-not-added row is silently discarded when the
+  // dialog is saved, which reads to the user as if their data vanished.
+  // Returns the up-to-date rows array synchronously (onRowsChange alone
+  // wouldn't be reflected in `rows` until the next render).
+  useImperativeHandle(ref, () => ({
+    flushPending: () => {
+      const item = inventoryItems.find(i => i.item_code === materialPick.code);
+      if (!item || materialPick.quantity <= 0 || rows.some(r => r.component === item.item_code)) {
+        return rows;
+      }
+      const nextRows = [...rows, {
+        tempId: crypto.randomUUID(),
+        component: item.item_code,
+        description: item.item_name,
+        uom: "",
+        quantity: materialPick.quantity,
+        scrap_percent: materialPick.scrap_percent,
+        stock: stock[item.item_code] ?? 0,
+        item_type: item.item_type ?? null,
+      }];
+      onRowsChange(nextRows);
+      setMaterialPick({ code: "", quantity: 1, scrap_percent: 0 });
+      return nextRows;
+    },
+  }));
 
   const removeMaterialRow = (tempId: string) => onRowsChange(rows.filter(r => r.tempId !== tempId));
 
@@ -156,4 +187,4 @@ export function BomMaterialsEditor({ rows, onRowsChange, inventoryItems, stock, 
       )}
     </div>
   );
-}
+});

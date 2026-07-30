@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -104,6 +104,20 @@ export const JobCardDialog = ({
     alternate: "",
   revision: "",
   });
+
+  // loadItemData is async and, since it now walks the full multi-level BOM
+  // (many sequential requests), can take long enough for the user to edit
+  // Start Qty while it's still in flight. A plain function parameter
+  // snapshots jobData.quantity at call time, so if it changes mid-load the
+  // "Required" figures would get computed from a stale quantity with
+  // nothing left to correct them afterward (the recalc effect below only
+  // fires on quantity changes, and by the time this load finishes that
+  // change has already happened). This ref always holds the latest value
+  // so loadItemData can read it right when it actually needs it.
+  const jobQuantityRef = useRef(jobData.quantity);
+  useEffect(() => {
+    jobQuantityRef.current = jobData.quantity;
+  }, [jobData.quantity]);
 
   const [operations, setOperations] = useState<any[]>([]);
   const [bomItems, setBomItems] = useState<any[]>([]);
@@ -667,6 +681,12 @@ setJobData((prev) => ({
     invRes.data?.results ||
     [];
 
+      // Read the Start Qty fresh here rather than trusting the `quantity`
+      // parameter — this load walks the full multi-level BOM and can take
+      // a while, so by the time this actually runs the user may have
+      // already changed Start Qty past whatever was passed in above.
+      const currentJobQty = parseFloat(jobQuantityRef.current) || quantity;
+
       const quantitiesData = explodedMaterials.map((m) => {
         const inventory = inventoryData.find((inv: any) => {
   const code = inv.item_code || inv.itemCode;
@@ -674,7 +694,7 @@ setJobData((prev) => ({
 });
 
         const perAssembly = m.quantityPerUnit;
-        const required = perAssembly * quantity;
+        const required = perAssembly * currentJobQty;
         const onHand =
   inventory?.quantityOnHand ??
   inventory?.quantity_on_hand ??
@@ -1066,9 +1086,9 @@ const checkAndLoadBom = async (code: string) => {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Released">Released</SelectItem>
-                    <SelectItem value="Unreleased">Unreleased</SelectItem>
-                    <SelectItem value="On Hold">On Hold</SelectItem>
-                    <SelectItem value="Complete">Complete</SelectItem>
+                    <SelectItem value="In Progress">In Progress</SelectItem>
+                    <SelectItem value="Ready for Dispatch">Ready for Dispatch</SelectItem>
+                    <SelectItem value="Completed">Completed</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1127,7 +1147,10 @@ const checkAndLoadBom = async (code: string) => {
                   <Input
                     type="number"
                     value={jobData.quantity}
-                    onChange={(e) => setJobData({ ...jobData, quantity: e.target.value })}
+                    onChange={(e) => {
+                      jobQuantityRef.current = e.target.value;
+                      setJobData({ ...jobData, quantity: e.target.value });
+                    }}
                     className="col-span-2"
                   />
                 </div>

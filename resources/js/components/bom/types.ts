@@ -44,3 +44,15 @@ export type InventoryItemOption = {
   quantity_on_hand?: number | null;
   uom?: string | null;
 };
+
+// Imperative handle exposed by BomMaterialsEditor/BomOperationsEditor so a
+// parent's Save handler can commit whatever is sitting in the "Add
+// Material"/"Add Operation" picker fields but wasn't explicitly added via
+// "Add Row" — without this, a filled-in-but-not-added row is silently
+// discarded when the surrounding dialog saves. Returns the up-to-date rows
+// array (including the just-committed row, if any) so the caller can use
+// it immediately rather than waiting on the next render's state — calling
+// onRowsChange alone wouldn't be visible in the same synchronous handler.
+export type PendingRowEditorHandle<T> = {
+  flushPending: () => T[];
+};

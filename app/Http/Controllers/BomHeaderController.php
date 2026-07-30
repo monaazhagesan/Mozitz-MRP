@@ -987,11 +987,24 @@ public function update(Request $request, $id)
             $quantity = $row['quantity'] ?? '';
 
             $errors = [];
-            if ($parent === '') {
-                $errors[] = 'Parent Code is required';
-            }
-            if ($component === '') {
-                $errors[] = 'Component Code is required';
+            if ($parent === '' && $component === '') {
+                // Both blank but the row still has other data (qty/uom/etc)
+                // — almost always a stray leftover row rather than a
+                // genuinely missing pair, so say so instead of just
+                // repeating "required" twice.
+                $hasOtherData = $quantity !== ''
+                    || trim((string) ($row['uom'] ?? '')) !== ''
+                    || trim((string) ($row['operation'] ?? '')) !== '';
+                $errors[] = $hasOtherData
+                    ? 'Parent Code and Component Code are both blank, but this row has other data (quantity/UOM/etc) — looks like a stray/incomplete row. Delete it if it is not needed, or fill in both codes.'
+                    : 'Parent Code and Component Code are required';
+            } else {
+                if ($parent === '') {
+                    $errors[] = 'Parent Code is required';
+                }
+                if ($component === '') {
+                    $errors[] = 'Component Code is required';
+                }
             }
             if ($parent !== '' && $parent === $component) {
                 $errors[] = "'{$parent}' cannot be a component of itself";

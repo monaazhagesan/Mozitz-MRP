@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\BomHeader;
 use App\Models\InventoryStock;
 use App\Models\Job;
+use App\Models\PurchaseOrderLine;
 
 /**
  * Computes the Make/Buy readiness matrix (Ready / Make / Make & Buy /
@@ -91,6 +92,45 @@ class OrderProductionPlanService
         $allCodes = array_unique(array_merge($productCodes, array_keys($rmCodes)));
         $stockByCode = InventoryStock::whereIn('item_code', $allCodes)->get()->keyBy('item_code');
 
+        // A shortage reported as just "MC-003 short 4" tells nobody what to
+        // actually go get — so any direct BOM component that's itself
+        // manufactured (a Manufacturing Component) gets its own Active BOM
+        // loaded one level down, so the shortage can be explained in terms
+        // of the real Raw Materials/Consumables it's built from. Doesn't
+        // recurse further than this one extra level.
+        $mcCodes = [];
+        foreach ($rmCodes as $code => $_) {
+            $stock = $stockByCode[$code] ?? null;
+            if ($stock && self::normalizeItemType($stock->item_type) === 'Product') {
+                $mcCodes[$code] = true;
+            }
+        }
+        $mcCodes = array_keys($mcCodes);
+
+        $mcActiveBomByItemCode = [];
+        $mcComponentCodes = [];
+        if (!empty($mcCodes)) {
+            $mcBoms = BomHeader::whereIn('item_code', $mcCodes)
+                ->where('status', 'Active')
+                ->with('components')
+                ->get()
+                ->keyBy('item_code');
+
+            foreach ($mcBoms as $itemCode => $bom) {
+                $mcActiveBomByItemCode[$itemCode] = $bom;
+                foreach ($bom->components as $component) {
+                    if ($component->component) {
+                        $mcComponentCodes[$component->component] = true;
+                    }
+                }
+            }
+        }
+
+        if (!empty($mcComponentCodes)) {
+            $allCodes = array_unique(array_merge($allCodes, array_keys($mcComponentCodes)));
+            $stockByCode = InventoryStock::whereIn('item_code', $allCodes)->get()->keyBy('item_code');
+        }
+
         // Open production per manufactured item: sum of (planned - completed)
         // across every non-terminal Job building that item — the same
         // "remaining" quantity JobProductionSyncService keeps in
@@ -108,7 +148,7 @@ class OrderProductionPlanService
         }
 
         foreach ($orders as $order) {
-            self::applyOrder($order, $bomsByItemCode, $activeBomByItemCode, $stockByCode, $openProductionByItem);
+            self::applyOrder($order, $bomsByItemCode, $activeBomByItemCode, $stockByCode, $openProductionByItem, $mcActiveBomByItemCode);
         }
     }
 
@@ -122,7 +162,7 @@ class OrderProductionPlanService
         $order->plan_line_breakdown = [];
     }
 
-    private static function applyOrder($order, $bomsByItemCode, array $activeBomByItemCode, $stockByCode, array $openProductionByItem): void
+    private static function applyOrder($order, $bomsByItemCode, array $activeBomByItemCode, $stockByCode, array $openProductionByItem, array $mcActiveBomByItemCode = []): void
     {
         $manufacturedLines = [];
         foreach ($order->items as $item) {
@@ -143,6 +183,15 @@ class OrderProductionPlanService
         // requirement, not independently per line (which would let two
         // lines each claim "sufficient" against the same stock pool).
         $requiredByComponent = [];
+        // Same aggregation, but for BOM components that are themselves
+        // manufactured (Product / Manufacturing Component) rather than
+        // purchasable (Raw Material / Consumable / Component) — these can't
+        // be bought on a PO, so they're tracked separately from
+        // $requiredByComponent instead of being folded into the same
+        // "Buy Required" / rm_shortages bucket, which used to tell a
+        // customer to purchase a sub-assembly and report "no open PO"
+        // against it (nonsensical — it needs its own Job, not a PO).
+        $requiredByManufacturedComponent = [];
 
         foreach ($manufacturedLines as $item) {
             $code = $item->item_code;
@@ -168,6 +217,9 @@ class OrderProductionPlanService
                     'balance_qty' => 0,
                     'rm_stock_status' => 'Not Applicable',
                     'rm_shortages' => [],
+                    'mc_shortages' => [],
+                    'mc_status_lines' => [],
+                    'rm_status_lines' => [],
                     'production_status' => 'Setup Required',
                     'ingredients_status' => 'Not Applicable',
                     'recommendation' => 'Complete Product Setup',
@@ -183,6 +235,9 @@ class OrderProductionPlanService
                     'balance_qty' => 0,
                     'rm_stock_status' => 'Not Applicable',
                     'rm_shortages' => [],
+                    'mc_shortages' => [],
+                    'mc_status_lines' => [],
+                    'rm_status_lines' => [],
                     'production_status' => 'BOM Missing',
                     'ingredients_status' => 'Not Applicable',
                     'recommendation' => 'Create BOM before planning',
@@ -201,6 +256,9 @@ class OrderProductionPlanService
                     'balance_qty' => 0,
                     'rm_stock_status' => 'Not Applicable',
                     'rm_shortages' => [],
+                    'mc_shortages' => [],
+                    'mc_status_lines' => [],
+                    'rm_status_lines' => [],
                     'production_status' => 'Ready',
                     'ingredients_status' => 'Not Applicable',
                     'recommendation' => 'Ship from existing stock',
@@ -214,27 +272,19 @@ class OrderProductionPlanService
             // covering the order before we recommend making anything new.
             $atp = $fgAvailable + $openProduction;
             $netShortage = max(0, $orderedQty - $atp);
+            $coveredByOpenProduction = $netShortage <= 0;
 
-            if ($netShortage <= 0) {
-                $ctx += [
-                    'fg_stock_status' => $fgAvailable > 0 ? 'Partial' : 'Shortage',
-                    'fg_shortage' => $fgShortage,
-                    'balance_qty' => 0,
-                    'open_production_qty' => $openProduction,
-                    'rm_stock_status' => 'Not Applicable',
-                    'rm_shortages' => [],
-                    'production_status' => 'Ready',
-                    'ingredients_status' => 'Not Applicable',
-                    'recommendation' => 'Covered by production already in progress',
-                ];
-                $lineContexts[] = $ctx;
-                continue;
-            }
-
-            // Still short after crediting open production: explode the
-            // remaining (net) quantity against the Active BOM's components,
-            // and fold the requirement into the order-level aggregate to be
-            // resolved once all manufactured lines have been scanned.
+            // Raw-material availability is checked against fgShortage (the
+            // qty this order still needs from *some* production run) even
+            // when an already-open Job is expected to cover that gap —
+            // otherwise Raw Material Stock silently reports "Not Applicable"
+            // for an order that's actually depending on an open job whose
+            // own materials might not be there, which reads as a
+            // contradiction (e.g. Production "Blocked" next to Raw Material
+            // Stock "N/A"). fgShortage, not the smaller netShortage, is used
+            // so the check reflects the material actually needed for the
+            // still-outstanding production, not just the residual after
+            // crediting a job that may itself be short.
             $fgPartial = $atp > 0;
             $hasRouting = $activeBom->operations->isNotEmpty();
 
@@ -242,9 +292,24 @@ class OrderProductionPlanService
                 if (!$component->component) {
                     continue;
                 }
-                $required = (float) $component->quantity * $netShortage;
-                $requiredByComponent[$component->component] =
-                    ($requiredByComponent[$component->component] ?? 0) + $required;
+                $required = (float) $component->quantity * $fgShortage;
+
+                // bom_components.type is unreliable — blank on BOMs created
+                // through import paths that never populated it, which
+                // silently defaulted every such component to purchasable
+                // and let Manufacturing Components leak into "Buy Required".
+                // The item master (already loaded into $stockByCode for
+                // every component code) is the authoritative source for
+                // what an item actually is.
+                $componentItemType = ($stockByCode[$component->component]->item_type ?? null) ?? $component->type;
+
+                if (self::normalizeItemType($componentItemType) === 'Product') {
+                    $requiredByManufacturedComponent[$component->component] =
+                        ($requiredByManufacturedComponent[$component->component] ?? 0) + $required;
+                } else {
+                    $requiredByComponent[$component->component] =
+                        ($requiredByComponent[$component->component] ?? 0) + $required;
+                }
             }
 
             $ctx += [
@@ -252,6 +317,7 @@ class OrderProductionPlanService
                 'fg_shortage' => $fgShortage,
                 'balance_qty' => $netShortage,
                 'open_production_qty' => $openProduction,
+                'covered_by_open_production' => $coveredByOpenProduction,
                 'fg_partial' => $fgPartial,
                 'has_routing' => $hasRouting,
                 'needs_rm_check' => true,
@@ -259,20 +325,102 @@ class OrderProductionPlanService
             $lineContexts[] = $ctx;
         }
 
-        // Resolve the order-level raw-material aggregate once.
-        $rmShortages = [];
+        // Resolve the order-level raw-material aggregate once. rm_status
+        // covers every RM/Consumable this order needs — sufficient or not —
+        // since the Ingredients Status column needs to show the full
+        // Required/Available/Open PO picture, not just the deficits; rm_shortages
+        // (used by Raw Material Stock and the "Buy Required" PO action) is
+        // just the subset of that where shortage > 0. Both get the nearest
+        // open PO (if any) attached, so a real shortage isn't shown as a
+        // dead end when replenishment is already on order.
+        $rmStatus = [];
         foreach ($requiredByComponent as $componentCode => $required) {
             $available = self::availableStock($stockByCode, $componentCode);
-            if ($required > $available) {
-                $rmShortages[] = [
-                    'component' => $componentCode,
-                    'required' => $required,
-                    'available' => $available,
-                    'shortage' => $required - $available,
-                ];
-            }
+            $shortage = max(0.0, $required - $available);
+            $rmStatus[] = [
+                'component' => $componentCode,
+                'item_name' => optional($stockByCode[$componentCode] ?? null)->item_name,
+                'required' => $required,
+                'available' => $available,
+                'shortage' => $shortage,
+                'status' => $shortage > 0 ? 'Shortage' : 'Sufficient',
+            ];
         }
+        self::attachOpenPurchaseOrders($rmStatus);
+        $rmShortages = array_values(array_filter($rmStatus, fn ($r) => $r['shortage'] > 0));
         $rmSufficient = empty($rmShortages);
+
+        // Same idea as rm_status above, but for manufactured (Product/MC)
+        // components — every direct MC this order needs, sufficient or not,
+        // since the Manufacturing Components panel shows Req/Available for
+        // all of them, not just the deficits. No open-PO lookup: a PO can't
+        // cover something that has to be built, not bought.
+        $mcStatus = [];
+        foreach ($requiredByManufacturedComponent as $componentCode => $required) {
+            $available = self::availableStock($stockByCode, $componentCode);
+            $shortage = max(0.0, $required - $available);
+            $mcStatus[] = [
+                'component' => $componentCode,
+                'item_name' => optional($stockByCode[$componentCode] ?? null)->item_name,
+                'required' => $required,
+                'available' => $available,
+                'shortage' => $shortage,
+                'status' => $shortage > 0 ? 'Shortage' : 'Sufficient',
+            ];
+        }
+
+        // A shortage like "MC-003 short 4" doesn't tell anyone what to
+        // actually source — explode that MC's own Active BOM (one level
+        // down only) against its shortage qty, so each entry also lists the
+        // real Raw Materials/Consumables it's built from. Only worth doing
+        // for entries that are actually short.
+        foreach ($mcStatus as &$mc) {
+            if ($mc['shortage'] <= 0) {
+                $mc['sub_components'] = [];
+                $mc['has_own_active_bom'] = null;
+                continue;
+            }
+            $subBom = $mcActiveBomByItemCode[$mc['component']] ?? null;
+            // Distinguishes "this MC has no Active BOM of its own" (nothing
+            // to explode — a real, explainable gap, e.g. MC-004/MC-005
+            // sitting as unactivated Drafts) from "it has one, this just
+            // isn't short" — the frontend needs to tell those apart instead
+            // of silently showing nothing either way.
+            $mc['has_own_active_bom'] = $subBom !== null;
+            $subComponents = [];
+
+            if ($subBom) {
+                foreach ($subBom->components as $subComponent) {
+                    if (!$subComponent->component) {
+                        continue;
+                    }
+
+                    $subStock = $stockByCode[$subComponent->component] ?? null;
+                    $subItemType = $subStock->item_type ?? $subComponent->type;
+                    if (self::normalizeItemType($subItemType) === 'Product') {
+                        // Don't recurse a third level deep for this view.
+                        continue;
+                    }
+
+                    $subRequired = (float) $subComponent->quantity * $mc['shortage'];
+                    $subAvailable = self::availableStock($stockByCode, $subComponent->component);
+
+                    $subComponents[] = [
+                        'component' => $subComponent->component,
+                        'item_name' => $subStock->item_name ?? $subComponent->component,
+                        'item_type' => $subItemType,
+                        'required' => $subRequired,
+                        'available' => $subAvailable,
+                        'shortage' => max(0.0, $subRequired - $subAvailable),
+                    ];
+                }
+            }
+
+            $mc['sub_components'] = $subComponents;
+        }
+        unset($mc);
+
+        $mcShortages = array_values(array_filter($mcStatus, fn ($mc) => $mc['shortage'] > 0));
 
         // Second pass: finalize every line that deferred its RM/production
         // status pending the order-level aggregate above.
@@ -284,14 +432,42 @@ class OrderProductionPlanService
             $fgPartial = $ctx['fg_partial'];
             $hasRouting = $ctx['has_routing'];
             $ingredientsStatus = $rmSufficient ? 'Ready' : 'Buy Required';
+            $lineContexts[$i]['mc_shortages'] = $mcShortages;
+            $lineContexts[$i]['mc_status_lines'] = $mcStatus;
+            $lineContexts[$i]['rm_status_lines'] = $rmStatus;
+
+            // The direct RM/Consumable check can pass — or have nothing to
+            // check at all, when every direct component is a Manufacturing
+            // Component — while those MCs are themselves short. Reporting
+            // "Sufficient" in that case is actively misleading (this line's
+            // own screenshot: RM Stock "Sufficient" next to five short MCs),
+            // so it's flagged as "Awaiting Item" instead: RM-wise nothing is
+            // blocking, but the sub-assemblies this line depends on aren't
+            // there yet.
+            $rmStockStatusValue = !$rmSufficient
+                ? 'Shortage'
+                : (!empty($mcShortages) ? 'Awaiting Item' : 'Sufficient');
 
             if (!$hasRouting) {
                 $lineContexts[$i]['fg_stock_status'] = 'No Routing Available';
-                $lineContexts[$i]['rm_stock_status'] = $rmSufficient ? 'Sufficient' : 'Shortage';
+                $lineContexts[$i]['rm_stock_status'] = $rmStockStatusValue;
                 $lineContexts[$i]['rm_shortages'] = $rmShortages;
                 $lineContexts[$i]['production_status'] = 'Routing Missing';
                 $lineContexts[$i]['ingredients_status'] = $ingredientsStatus;
                 $lineContexts[$i]['recommendation'] = 'Define Production Operations';
+            } elseif ($ctx['covered_by_open_production']) {
+                // FG-wise this order is already covered by a Job in
+                // progress — production_status/recommendation still reflect
+                // that (no NEW production needs to be started), but the RM
+                // columns report the real picture regardless, since the
+                // open job's own materials aren't guaranteed to be on hand.
+                $lineContexts[$i]['rm_stock_status'] = $rmStockStatusValue;
+                $lineContexts[$i]['rm_shortages'] = $rmShortages;
+                $lineContexts[$i]['production_status'] = 'Ready';
+                $lineContexts[$i]['ingredients_status'] = $ingredientsStatus;
+                $lineContexts[$i]['recommendation'] = $rmSufficient
+                    ? 'Covered by production already in progress'
+                    : 'Covered by production already in progress, but its raw materials are short — purchase to avoid delay';
             } else {
                 $productionStatus = $rmSufficient
                     ? ($fgPartial ? 'Make (Balance Qty)' : 'Make')
@@ -302,14 +478,14 @@ class OrderProductionPlanService
                         ? 'Purchase shortage materials and produce remaining quantity'
                         : 'Purchase raw materials and start production');
 
-                $lineContexts[$i]['rm_stock_status'] = $rmSufficient ? 'Sufficient' : 'Shortage';
+                $lineContexts[$i]['rm_stock_status'] = $rmStockStatusValue;
                 $lineContexts[$i]['rm_shortages'] = $rmShortages;
                 $lineContexts[$i]['production_status'] = $productionStatus;
                 $lineContexts[$i]['ingredients_status'] = $ingredientsStatus;
                 $lineContexts[$i]['recommendation'] = $recommendation;
             }
 
-            unset($lineContexts[$i]['fg_partial'], $lineContexts[$i]['has_routing'], $lineContexts[$i]['needs_rm_check']);
+            unset($lineContexts[$i]['fg_partial'], $lineContexts[$i]['has_routing'], $lineContexts[$i]['needs_rm_check'], $lineContexts[$i]['covered_by_open_production']);
         }
 
         // Roll up to one worst-case status for the order row.
@@ -336,6 +512,62 @@ class OrderProductionPlanService
             return 0.0;
         }
         return max(0.0, (float) $stock->quantity_on_hand - (float) $stock->allocated_quantity);
+    }
+
+    /**
+     * Mutates each entry of $rmShortages in place, attaching open_po_number/
+     * open_po_qty/open_po_expected_date when a Purchase Order not yet
+     * Completed/Cancel already has pending (ordered - received) quantity for
+     * that component — mirrors PurchaseOrderStatusService::syncOpenPoForItems'
+     * definition of "open" so this agrees with what InventoryStock.open_po
+     * shows elsewhere. When more than one open PO covers a component, the
+     * one with the nearest expected_date wins (that's the one that actually
+     * resolves the shortage soonest); its pending qty is summed with any
+     * other open PO for the same component.
+     */
+    private static function attachOpenPurchaseOrders(array &$rmShortages): void
+    {
+        if (empty($rmShortages)) {
+            return;
+        }
+
+        $codes = array_column($rmShortages, 'component');
+
+        $openByComponent = [];
+        PurchaseOrderLine::whereIn('item_code', $codes)
+            ->whereHas('purchaseOrder', function ($q) {
+                $q->whereNotIn('status', ['Completed', 'Cancel']);
+            })
+            ->with('purchaseOrder:id,po_number,expected_date,status')
+            ->get()
+            ->each(function ($line) use (&$openByComponent) {
+                $po = $line->purchaseOrder;
+                if (!$po) {
+                    return;
+                }
+                $pending = max(0.0, (float) $line->quantity - (float) $line->received_qty);
+                if ($pending <= 0) {
+                    return;
+                }
+
+                $existing = $openByComponent[$line->item_code] ?? null;
+                $isNearer = $existing === null
+                    || ($po->expected_date && (!$existing['expected_date'] || $po->expected_date < $existing['expected_date']));
+
+                $openByComponent[$line->item_code] = [
+                    'po_number' => $isNearer ? $po->po_number : $existing['po_number'],
+                    'expected_date' => $isNearer ? $po->expected_date : $existing['expected_date'],
+                    'pending_qty' => ($existing['pending_qty'] ?? 0) + $pending,
+                ];
+            });
+
+        foreach ($rmShortages as &$shortage) {
+            $open = $openByComponent[$shortage['component']] ?? null;
+            $shortage['open_po_number'] = $open['po_number'] ?? null;
+            $shortage['open_po_qty'] = $open['pending_qty'] ?? 0;
+            $shortage['open_po_expected_date'] = $open['expected_date'] ?? null;
+        }
+        unset($shortage);
     }
 
     private static function normalizeItemType(?string $value): string

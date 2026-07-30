@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -23,7 +23,7 @@ import axios from "axios";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
 import { BomOperationsEditor } from "@/components/bom/BomOperationsEditor";
 import RevisionCompareDialog from "@/components/bom/RevisionCompareDialog";
-import type { NewMaterialRow, NewOperationRow, OperationMasterRow } from "@/components/bom/types";
+import type { NewMaterialRow, NewOperationRow, OperationMasterRow, PendingRowEditorHandle } from "@/components/bom/types";
 
 // ─────────────────── types ───────────────────
 type BomHeader = {
@@ -187,6 +187,11 @@ export default function BOM() {
 
   const [materialRows, setMaterialRows] = useState<NewMaterialRow[]>([]);
   const [operationRows, setOperationRows] = useState<NewOperationRow[]>([]);
+  // Lets each Save handler pull in a filled-but-not-yet-"Add Row"-ed
+  // material/operation before building the payload — see PendingRowEditorHandle.
+  const materialsEditorRef = useRef<PendingRowEditorHandle<NewMaterialRow>>(null);
+  const operationsEditorRef = useRef<PendingRowEditorHandle<NewOperationRow>>(null);
+  const editOpsEditorRef = useRef<PendingRowEditorHandle<NewOperationRow>>(null);
   const [operationsMaster, setOperationsMaster] = useState<OperationMasterRow[]>([]);
   const [activating, setActivating] = useState(false);
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
@@ -704,7 +709,8 @@ export default function BOM() {
     try {
       await axios.post("/api/bom-operations/delete-by-bom", { bom_id: selectedHeader.id });
 
-      const validRows = editOpsRows.filter(r => r.operation_code.trim());
+      const finalEditOpsRows = editOpsEditorRef.current?.flushPending() ?? editOpsRows;
+      const validRows = finalEditOpsRows.filter(r => r.operation_code.trim());
       if (validRows.length > 0) {
         await axios.post("/api/bom-operations", validRows.map(r => ({
           bom_id: selectedHeader.id,
@@ -899,12 +905,20 @@ export default function BOM() {
       setNewBomTab("header");
       return;
     }
-    if (materialRows.length === 0) {
+
+    // Commit anything sitting in the Add Material/Add Operation picker
+    // fields that was never explicitly added via "Add Row" — otherwise a
+    // fully-filled-in row typed right before clicking Save/Create is
+    // silently dropped.
+    const finalMaterialRows = materialsEditorRef.current?.flushPending() ?? materialRows;
+    const finalOperationRows = operationsEditorRef.current?.flushPending() ?? operationRows;
+
+    if (finalMaterialRows.length === 0) {
       toast({ title: "Add at least one material before creating the BOM", variant: "destructive" });
       setNewBomTab("materials");
       return;
     }
-    if (operationRows.length === 0) {
+    if (finalOperationRows.length === 0) {
       toast({ title: "Add at least one operation before creating the BOM", variant: "destructive" });
       setNewBomTab("operations");
       return;
@@ -912,8 +926,8 @@ export default function BOM() {
     if (
       revisingFromId &&
       revisionBaseline &&
-      snapshotMaterials(materialRows) === revisionBaseline.materials &&
-      snapshotOperations(operationRows) === revisionBaseline.operations
+      snapshotMaterials(finalMaterialRows) === revisionBaseline.materials &&
+      snapshotOperations(finalOperationRows) === revisionBaseline.operations
     ) {
       toast({
         title: "No changes made",
@@ -952,7 +966,7 @@ export default function BOM() {
       });
       const bomId = headerRes.data.id;
 
-      await axios.post("/api/bom-components/bulk", materialRows.map(r => ({
+      await axios.post("/api/bom-components/bulk", finalMaterialRows.map(r => ({
         bom_id: bomId,
         component: r.component,
         description: r.description,
@@ -962,7 +976,7 @@ export default function BOM() {
         type: r.item_type || "",
       })));
 
-      await axios.post("/api/bom-operations", operationRows.map(r => ({
+      await axios.post("/api/bom-operations", finalOperationRows.map(r => ({
         bom_id: bomId,
         operation_seq: r.operation_seq,
         operation_code: r.operation_code,
@@ -1672,6 +1686,7 @@ export default function BOM() {
             {/* ── Materials tab ── */}
             <TabsContent value="materials" className="mt-4">
               <BomMaterialsEditor
+                ref={materialsEditorRef}
                 rows={materialRows}
                 onRowsChange={setMaterialRows}
                 inventoryItems={inventoryItems}
@@ -1683,6 +1698,7 @@ export default function BOM() {
             {/* ── Operations tab ── */}
             <TabsContent value="operations" className="mt-4">
               <BomOperationsEditor
+                ref={operationsEditorRef}
                 rows={operationRows}
                 onRowsChange={setOperationRows}
                 operationsMaster={operationsMaster}
@@ -1798,6 +1814,7 @@ export default function BOM() {
             <DialogTitle>Edit Operations — {selectedHeader?.item_code}</DialogTitle>
           </DialogHeader>
           <BomOperationsEditor
+            ref={editOpsEditorRef}
             rows={editOpsRows}
             onRowsChange={setEditOpsRows}
             operationsMaster={operationsMaster}

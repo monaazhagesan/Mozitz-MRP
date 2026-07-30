@@ -49,6 +49,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Info,
   Receipt,
   LayoutDashboard,
   Loader2,
@@ -1706,7 +1707,6 @@ useEffect(() => {
     order: any;
     productLines: any[];
     productCount: number;
-    salesState: "in-stock" | "expected" | "not-available" | "na";
     ingredientsState: "picked" | "in-stock" | "not-available" | "na";
     shortages: IngredientShortage[];
     productionState: "done" | "partially-completed" | "in-progress" | "not-started" | "blocked" | "make" | "na";
@@ -1797,7 +1797,6 @@ useEffect(() => {
                 order,
                 productLines: [],
                 productCount: 0,
-                salesState: "na",
                 ingredientsState: "na",
                 shortages: [],
                 productionState: "na",
@@ -1805,16 +1804,6 @@ useEffect(() => {
                 ...planFields,
               } as OrderStatusRow;
             }
-
-            // ---- Sales items status: does on-hand stock cover the sold qty? ----
-            const assessments = productLines.map((i: any) => getLineAssessment(i));
-            const anyShort = assessments.some((a) => a.gap > 0);
-            const anyIncoming = assessments.some((a) => a.gap > 0 && a.openPO > 0);
-            const salesState: OrderStatusRow["salesState"] = !anyShort
-              ? "in-stock"
-              : anyIncoming
-                ? "expected"
-                : "not-available";
 
             // ---- Ingredients status: BOM raw-material availability ----
             // Required quantities are summed per component across all of the
@@ -1911,7 +1900,6 @@ useEffect(() => {
               order,
               productLines,
               productCount: productLines.length,
-              salesState,
               ingredientsState,
               shortages,
               productionState,
@@ -2822,6 +2810,39 @@ useEffect(() => {
     );
     setPoVendorName(materials[0].defaultSupplier || undefined);
     setPoDialogOpen(true);
+  };
+
+  // "Buy Required" on the Orders Dashboard's Ingredients Status column —
+  // same order-level raw-material shortage OrderProductionPlanService
+  // already computed (repeated per manufactured line, so dedupe by
+  // component), fed into the same in-page Create PO dialog as the MRP
+  // Planner's "Buy" action above.
+  const openPOForOrderShortages = (row: OrderStatusRow) => {
+    const shortageByComponent = new Map<string, any>();
+    row.planLineBreakdown.forEach((line: any) => {
+      (line.rm_shortages || []).forEach((s: any) => {
+        if (!shortageByComponent.has(s.component)) shortageByComponent.set(s.component, s);
+      });
+    });
+
+    if (shortageByComponent.size === 0) return;
+
+    openPOForMaterials(
+      Array.from(shortageByComponent.values()).map((s: any) => {
+        const record = getInventoryRecord(s.component);
+        return {
+          component: s.component,
+          itemName: record?.item_name || record?.itemName || s.component,
+          uom: record?.uom || "Nos",
+          requiredQty: s.required,
+          onHand: s.available,
+          shortage: s.shortage,
+          recommendedPurchaseQty: s.shortage,
+          status: "Shortage",
+          defaultSupplier: null,
+        };
+      })
+    );
   };
 
   useEffect(() => {
@@ -4560,26 +4581,6 @@ useEffect(() => {
         <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Overdue</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-destructive">{dashboardStats.overdue}</div>}</div>
       </div>
       {(() => {
-        const salesBadge = (state: OrderStatusRow["salesState"], order: any) => {
-          switch (state) {
-            case "in-stock":
-              return <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">In stock</Badge>;
-            case "expected":
-              return (
-                <div className="flex flex-col items-start gap-0.5">
-                  <Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Expected</Badge>
-                  {order.expected_delivery_date && (
-                    <span className="text-[10px] font-semibold text-warning">{order.expected_delivery_date}</span>
-                  )}
-                </div>
-              );
-            case "not-available":
-              return <Badge variant="destructive">Not available</Badge>;
-            default:
-              return <span className="text-xs text-muted-foreground">—</span>;
-          }
-        };
-
         const ingredientsDetail = (row: OrderStatusRow) => (
           <div className="space-y-2 text-xs max-w-xs">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -4816,56 +4817,177 @@ useEffect(() => {
 
         // ---- Make/Buy readiness matrix (OrderProductionPlanService) ----
         // Planning-stage view computed server-side from BOM/Routing/stock —
-        // distinct from salesState/ingredientsState/productionState above,
-        // which stay untouched.
-        const planClickableBadge = (row: OrderStatusRow, content: JSX.Element) => (
+        // distinct from ingredientsState/productionState above, which stay
+        // untouched.
+        // Matches the "Manufacturing Component (MC)" abbreviation convention
+        // the item master already uses, for the two purchasable types.
+        const rmTypeLabel = (itemType: string | null | undefined) => {
+          const normalized = (itemType || "").trim().toLowerCase();
+          if (normalized === "raw material") return "Raw Material (RM)";
+          if (normalized === "consumable") return "Consumable (CC)";
+          return itemType || "Material";
+        };
+
+        // Shared popover shell — the DETAIL body is passed in, not derived
+        // from `row` here, so Finished Goods Stock and Raw Material Stock
+        // (which used to both open the exact same "everything" popover,
+        // an obvious point of confusion since they're different questions)
+        // each get their own scoped content.
+        const planClickableBadge = (content: JSX.Element, detail: JSX.Element) => (
           <Popover>
             <PopoverTrigger asChild>
               <button type="button" className="cursor-pointer">
                 {content}
               </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-auto">
-              {planDetail(row)}
+            <PopoverContent align="start" className="w-[30rem] max-w-[92vw] p-0 overflow-hidden">
+              {detail}
             </PopoverContent>
           </Popover>
         );
 
-        const planDetail = (row: OrderStatusRow) => (
-          <div className="space-y-2 text-xs max-w-sm">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              {row.order.order_no} — production plan
-            </p>
+        // Finished Goods Stock detail: only the FG numbers for this line —
+        // Ordered/FG available/In production and the FG status itself.
+        // Nothing about Manufacturing Components or Raw Materials — that's
+        // Raw Material Stock's job (rmStockDetail below).
+        const fgStockDetail = (row: OrderStatusRow) => (
+          <div className="text-sm divide-y">
             {row.planLineBreakdown.length === 0 ? (
-              <p className="text-muted-foreground">No manufactured items on this order.</p>
+              <p className="p-4 text-xs text-muted-foreground">No manufactured items on this order.</p>
             ) : (
               row.planLineBreakdown.map((line: any) => (
-                <div key={line.item_code} className="space-y-1 border-b pb-2 last:border-0 last:pb-0">
-                  <div className="flex items-start justify-between gap-3">
+                <div key={line.item_code} className="p-4 space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {row.order.order_no} — Finished Goods Stock
+                  </p>
+                  <div className="flex items-start justify-between gap-4">
                     <div>
-                      <div className="font-medium text-foreground">{line.item_code}</div>
-                      <div className="text-muted-foreground">{line.item_name}</div>
+                      <div className="font-semibold text-foreground">{line.item_code}</div>
+                      <div className="text-muted-foreground text-xs">{line.item_name}</div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <div>Ordered: <span className="font-medium text-foreground">{line.ordered_qty}</span></div>
-                      <div>FG available: <span className="font-medium text-foreground">{line.fg_available}</span></div>
+                    <div className="text-right text-xs shrink-0 space-y-0.5">
+                      <div>Ordered: <span className="font-semibold text-foreground">{line.ordered_qty}</span></div>
+                      <div>FG available: <span className="font-semibold text-foreground">{line.fg_available}</span></div>
                       {Number(line.open_production_qty) > 0 && (
-                        <div>In production: <span className="font-medium text-foreground">{line.open_production_qty}</span></div>
+                        <div>In production: <span className="font-semibold text-foreground">{line.open_production_qty}</span></div>
                       )}
                     </div>
                   </div>
-                  <div className="text-muted-foreground">
-                    {line.production_status} · {line.ingredients_status} · {line.recommendation}
+                  <div className="text-xs text-muted-foreground">
+                    {line.fg_stock_status}
+                    {Number(line.fg_shortage) > 0 ? ` · short ${line.fg_shortage}` : ""}
                   </div>
+                </div>
+              ))
+            )}
+          </div>
+        );
+
+        // Raw Material Stock detail: the Manufacturing Components breakdown
+        // (Req qty vs Available qty per MC, with each short MC's own
+        // Raw Material/Consumable composition nested underneath) plus any
+        // Raw Material directly on this line's own BOM. No FG numbers here.
+        const rmStockDetail = (row: OrderStatusRow) => (
+          <div className="text-sm divide-y">
+            {row.planLineBreakdown.length === 0 ? (
+              <p className="p-4 text-xs text-muted-foreground">No manufactured items on this order.</p>
+            ) : (
+              row.planLineBreakdown.map((line: any) => (
+                <div key={line.item_code}>
+                  <div className="p-4 space-y-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {row.order.order_no} — Raw Material Stock
+                    </p>
+                    <div className="font-semibold text-foreground">{line.item_code}</div>
+                    <div className="text-muted-foreground text-xs">{line.item_name}</div>
+                  </div>
+
+                  {/* Manufacturing Components — every direct MC this line needs,
+                      sufficient or not, matching Req qty against Available qty */}
+                  {Array.isArray(line.mc_status_lines) && line.mc_status_lines.length > 0 && (
+                    <div>
+                      <div className="bg-slate-100 dark:bg-slate-800/60 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Manufacturing Components
+                      </div>
+                      <div className="max-h-80 overflow-y-auto divide-y">
+                        {line.mc_status_lines.map((mc: any) => (
+                          <div key={mc.component} className="p-4 space-y-3">
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <div className="font-semibold text-foreground">{mc.component}</div>
+                                {mc.item_name && <div className="text-xs text-muted-foreground">{mc.item_name}</div>}
+                              </div>
+                              {mc.shortage > 0 && (
+                                <Badge variant="destructive" className="shrink-0">Short {mc.shortage}</Badge>
+                              )}
+                            </div>
+
+                            <div className="flex gap-3">
+                              <div className="flex-1 rounded-md border bg-card px-3 py-2 text-center">
+                                <div className="text-[10px] uppercase tracking-wide text-muted-foreground">Req qty</div>
+                                <div className="font-semibold text-foreground">{mc.required}</div>
+                              </div>
+                              <div className={cn(
+                                "flex-1 rounded-md border px-3 py-2 text-center",
+                                mc.shortage > 0 ? "border-destructive/30 bg-destructive/5" : "border-success/30 bg-success/5"
+                              )}>
+                                <div className={cn("text-[10px] uppercase tracking-wide", mc.shortage > 0 ? "text-destructive" : "text-success")}>Available qty</div>
+                                <div className={cn("font-semibold", mc.shortage > 0 ? "text-destructive" : "text-success")}>{mc.available}</div>
+                              </div>
+                            </div>
+
+                            {mc.shortage > 0 && (
+                              Array.isArray(mc.sub_components) && mc.sub_components.length > 0 ? (
+                                <div className="rounded-md bg-muted/50 p-3 space-y-1.5">
+                                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Built from</p>
+                                  {mc.sub_components.map((sc: any) => (
+                                    <div key={sc.component} className="flex items-center justify-between gap-3 text-xs">
+                                      <span>
+                                        <span className="font-medium text-foreground">{sc.component}</span>
+                                        {sc.item_name ? ` ${sc.item_name}` : ""}
+                                        <span className="text-muted-foreground"> — {rmTypeLabel(sc.item_type)}</span>
+                                      </span>
+                                      {sc.shortage > 0 && <span className="text-destructive shrink-0 font-medium">short {sc.shortage}</span>}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : mc.has_own_active_bom === false ? (
+                                <div className="rounded-md bg-warning/10 border border-warning/30 px-3 py-2 text-xs text-warning">
+                                  No Active BOM for {mc.component} yet — activate its BOM to see what it's built from.
+                                </div>
+                              ) : null
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Raw materials directly short on this line (not via an MC) */}
                   {Array.isArray(line.rm_shortages) && line.rm_shortages.length > 0 && (
-                    <div className="space-y-0.5">
+                    <div className="p-4 space-y-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Raw materials short — purchase</p>
                       {line.rm_shortages.map((s: any) => (
-                        <div key={s.component} className="flex items-center justify-between text-destructive">
-                          <span>{s.component}</span>
-                          <span>Short {s.shortage}</span>
+                        <div key={s.component} className="space-y-0.5 text-xs">
+                          <div className="flex items-center justify-between text-destructive">
+                            <span>{s.component}{s.item_name ? ` — ${s.item_name}` : ""}</span>
+                            <span>Short {s.shortage}</span>
+                          </div>
+                          <div className="text-muted-foreground">
+                            {s.open_po_expected_date ? (
+                              <>On order: {s.open_po_qty} via {s.open_po_number} — expected {s.open_po_expected_date}</>
+                            ) : (
+                              <span className="text-destructive">No open PO — nothing on order for this shortage</span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
+                  )}
+
+                  {(!Array.isArray(line.mc_status_lines) || line.mc_status_lines.length === 0)
+                    && (!Array.isArray(line.rm_shortages) || line.rm_shortages.length === 0) && (
+                    <p className="p-4 text-xs text-muted-foreground">Nothing to purchase or build for this line.</p>
                   )}
                 </div>
               ))
@@ -4874,63 +4996,167 @@ useEffect(() => {
         );
 
         const fgStockBadge = (row: OrderStatusRow) => {
+          const detail = fgStockDetail(row);
           switch (row.fgStockStatus) {
             case "Sufficient":
-              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>);
+              return planClickableBadge(<Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>, detail);
             case "Partial":
-              return planClickableBadge(row, <Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Partial</Badge>);
+              return planClickableBadge(<Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Partial</Badge>, detail);
             case "Shortage":
-              return planClickableBadge(row, <Badge variant="destructive">Shortage</Badge>);
+              return planClickableBadge(<Badge variant="destructive">Shortage</Badge>, detail);
             case "No BOM Available":
-              return planClickableBadge(row, <Badge variant="destructive">No BOM Available</Badge>);
+              return planClickableBadge(<Badge variant="destructive">No BOM Available</Badge>, detail);
             case "No Routing Available":
-              return planClickableBadge(row, <Badge variant="destructive">No Routing Available</Badge>);
+              return planClickableBadge(<Badge variant="destructive">No Routing Available</Badge>, detail);
             case "Manufactured Item + No BOM + No Routing":
-              return planClickableBadge(row, <Badge variant="destructive">No BOM + No Routing</Badge>);
+              return planClickableBadge(<Badge variant="destructive">No BOM + No Routing</Badge>, detail);
             default:
               return <span className="text-xs text-muted-foreground">N/A</span>;
           }
         };
 
         const rmStockBadge = (row: OrderStatusRow) => {
+          const detail = rmStockDetail(row);
           switch (row.rmStockStatus) {
             case "Sufficient":
-              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>);
+              return planClickableBadge(<Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>, detail);
             case "Shortage":
-              return planClickableBadge(row, <Badge variant="destructive">Shortage</Badge>);
+              return planClickableBadge(<Badge variant="destructive">Shortage</Badge>, detail);
+            case "Awaiting Item":
+              // Direct RM/Consumable check passes (or there's none to check —
+              // every direct component is a Manufacturing Component), but
+              // those sub-assemblies are themselves short — "Sufficient"
+              // would be misleading here, since this line still can't
+              // actually be built yet.
+              return planClickableBadge(<Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Awaiting Item</Badge>, detail);
             default:
               return <span className="text-xs text-muted-foreground">N/A</span>;
           }
         };
 
+        // Open Jobs, not the Make/Buy plan — mirrors JobController's
+        // TERMINAL_STATUSES, so "open" here agrees with every other place
+        // in the app that decides whether a Job is still active.
+        const OPEN_JOB_EXCLUDED_STATUSES = ["Completed", "Closed", "Cancelled", "Ready for Dispatch"];
+        const openJobsFor = (row: OrderStatusRow) =>
+          (row.jobs || []).filter((j: any) => !OPEN_JOB_EXCLUDED_STATUSES.includes(j.status));
+
         const productionPlanBadge = (row: OrderStatusRow) => {
-          switch (row.productionPlanStatus) {
-            case "Ready":
-              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Ready</Badge>);
-            case "Make":
-            case "Make (Balance Qty)":
-              return planClickableBadge(row, <Badge className="bg-blue-500/15 text-blue-600 border-blue-500/30 hover:bg-blue-500/15">{row.productionPlanStatus}</Badge>);
-            case "Make & Buy":
-            case "Make & Buy (Balance Qty)":
-              return planClickableBadge(row, <Badge className="bg-orange-500/15 text-orange-600 border-orange-500/30 hover:bg-orange-500/15">{row.productionPlanStatus}</Badge>);
-            case "BOM Missing":
-            case "Routing Missing":
-            case "Setup Required":
-              return planClickableBadge(row, <Badge variant="destructive">{row.productionPlanStatus}</Badge>);
-            default:
-              return <span className="text-xs text-muted-foreground">—</span>;
+          const openJobs = openJobsFor(row);
+
+          if (openJobs.length === 0) {
+            return <span className="text-xs text-muted-foreground">No open jobs</span>;
           }
+
+          return (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button type="button" className="cursor-pointer">
+                  <Badge className="bg-blue-500/15 text-blue-600 border-blue-500/30 hover:bg-blue-500/15">
+                    {openJobs.length} open job{openJobs.length > 1 ? "s" : ""}
+                  </Badge>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-auto max-w-sm">
+                <div className="space-y-2 text-xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {row.order.order_no} — open production jobs
+                  </p>
+                  {openJobs.map((j: any) => {
+                    const moves = Array.isArray(j.moves) ? j.moves : [];
+                    const completed = moves.reduce((s: number, m: any) => s + Number(m.completed || 0), 0);
+                    const remaining = Math.max(0, Number(j.start || 0) - completed);
+                    return (
+                      <div key={j.id} className="flex items-start justify-between gap-4 border-b pb-1.5 last:border-0 last:pb-0">
+                        <div>
+                          <div className="font-mono text-primary">{j.job_number}</div>
+                          <div className="text-muted-foreground">{j.product_name || j.assembly}</div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <Badge variant="outline" className="text-[10px]">{j.status}</Badge>
+                          <div className="text-muted-foreground mt-0.5">Qty {j.start} · Remaining {remaining}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </PopoverContent>
+            </Popover>
+          );
         };
 
+        // Raw Material (RM/Consumable) status only — Required/Available/Open
+        // PO qty/Expected date per material, deduped across the order's
+        // manufactured lines (rm_status_lines already excludes Manufacturing
+        // Components, same split the Raw Material Stock column uses).
         const ingredientsPlanBadge = (row: OrderStatusRow) => {
-          switch (row.ingredientsPlanStatus) {
-            case "Ready":
-              return planClickableBadge(row, <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Ready</Badge>);
-            case "Buy Required":
-              return planClickableBadge(row, <Badge variant="destructive">Buy Required</Badge>);
-            default:
-              return <span className="text-xs text-muted-foreground">Not applicable</span>;
+          const rmLines = new Map<string, any>();
+          row.planLineBreakdown.forEach((line: any) => {
+            (line.rm_status_lines || []).forEach((s: any) => {
+              if (!rmLines.has(s.component)) rmLines.set(s.component, s);
+            });
+          });
+          const lines = Array.from(rmLines.values());
+
+          if (lines.length === 0) {
+            return <span className="text-xs text-muted-foreground">Not applicable</span>;
           }
+
+          const anyShort = lines.some((l: any) => Number(l.shortage) > 0);
+
+          return (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button type="button" className="cursor-pointer">
+                  {anyShort ? (
+                    <Badge variant="destructive">Buy Required</Badge>
+                  ) : (
+                    <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Ready</Badge>
+                  )}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-[26rem]">
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {row.order.order_no} — raw material status
+                    </p>
+                    {anyShort && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => openPOForOrderShortages(row)}
+                      >
+                        Create PO
+                      </Button>
+                    )}
+                  </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {lines.map((l: any) => (
+                      <div key={l.component} className="space-y-1 border-b pb-2 last:border-0 last:pb-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">{l.component}</span>
+                          {Number(l.shortage) > 0 ? (
+                            <Badge variant="destructive" className="text-[10px]">Short {l.shortage}</Badge>
+                          ) : (
+                            <Badge className="text-[10px] bg-success/15 text-success border-success/30 hover:bg-success/15">Sufficient</Badge>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-muted-foreground">
+                          <div>Required: <span className="font-medium text-foreground">{l.required}</span></div>
+                          <div>Available: <span className="font-medium text-foreground">{l.available}</span></div>
+                          <div>Open PO qty: <span className="font-medium text-foreground">{l.open_po_qty || 0}</span></div>
+                          <div>Expected: <span className="font-medium text-foreground">{l.open_po_expected_date || "—"}</span></div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+          );
         };
 
         const filteredStatusRows = orderStatusRows.filter((row) =>
@@ -4940,9 +5166,51 @@ useEffect(() => {
         return (
           <div className="overflow-hidden rounded-lg border bg-card shadow-sm">
             <div className="flex items-center justify-between border-b bg-portal-fieldset px-5 py-4">
-              <div>
-                <h3 className="text-sm font-semibold">Order Status</h3>
-                <p className="text-xs text-muted-foreground">Sales, ingredient, and production readiness per order</p>
+              <div className="flex items-center gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Order Status</h3>
+                  <p className="text-xs text-muted-foreground">Ingredient and production readiness per order</p>
+                </div>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label="What these columns mean"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-80 text-xs space-y-2">
+                    <p className="font-semibold text-foreground">What these columns mean</p>
+                    <dl className="space-y-1.5">
+                      <div>
+                        <dt className="font-medium text-foreground">Ingredients</dt>
+                        <dd className="text-muted-foreground">Whether this order's BOM raw materials are on hand — click a badge for the shortage breakdown.</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-foreground">Production</dt>
+                        <dd className="text-muted-foreground">Live progress of the job(s) linked to this order.</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-foreground">Finished Goods Stock / Raw Material Stock</dt>
+                        <dd className="text-muted-foreground">The Make &amp; Buy production plan's readiness check for this order — Raw Material Stock covers only purchasable Raw Materials/Consumables, not Manufacturing Components.</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-foreground">Production Plan</dt>
+                        <dd className="text-muted-foreground">The open Job(s) already producing for this order, with status and remaining quantity.</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-foreground">Ingredients Status</dt>
+                        <dd className="text-muted-foreground">Per-material Required/Available/Open PO qty/Expected date for this order's Raw Materials — click "Buy Required" to also create a Purchase Order for what's short.</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-foreground">Recommendation</dt>
+                        <dd className="text-muted-foreground">The suggested next action based on the plan above.</dd>
+                      </div>
+                    </dl>
+                  </PopoverContent>
+                </Popover>
               </div>
               <div className="flex items-center gap-1 rounded-md border bg-card p-0.5">
                 <Button
@@ -4972,7 +5240,6 @@ useEffect(() => {
                     <TableHead>Reference #</TableHead>
                     <TableHead>Total</TableHead>
                     <TableHead>Delivery deadline</TableHead>
-                    <TableHead>Sales items</TableHead>
                     <TableHead>Ingredients</TableHead>
                     <TableHead>Production</TableHead>
                     <TableHead>Finished Goods Stock</TableHead>
@@ -4985,7 +5252,7 @@ useEffect(() => {
                 <TableBody>
                   {ordersLoading && (
                     <TableRow>
-                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Loading orders…
@@ -4995,7 +5262,7 @@ useEffect(() => {
                   )}
                   {!ordersLoading && computingOrderStatus && orderStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Checking stock, ingredients, and production status…
@@ -5005,7 +5272,7 @@ useEffect(() => {
                   )}
                   {!ordersLoading && !computingOrderStatus && filteredStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={13} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
                         No {dashboardOrderTab === "done" ? "completed" : "open"} orders.
                       </TableCell>
                     </TableRow>
@@ -5024,7 +5291,6 @@ useEffect(() => {
                         />
                       </TableCell>
                       <TableCell className="text-xs whitespace-nowrap">{row.order.expected_delivery_date || "-"}</TableCell>
-                      <TableCell>{salesBadge(row.salesState, row.order)}</TableCell>
                       <TableCell>{ingredientsBadge(row)}</TableCell>
                       <TableCell>{productionBadge(row)}</TableCell>
                       <TableCell>{fgStockBadge(row)}</TableCell>

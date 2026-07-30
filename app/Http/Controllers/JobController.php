@@ -17,6 +17,7 @@ use Illuminate\Support\Str;
 use App\Models\InventoryStock;
 use App\Models\MoveTransaction;
 use App\Models\BomHeader;
+use App\Models\MaterialIssueItem;
 use App\Services\JobProductionSyncService;
 
 class JobController extends Controller
@@ -96,6 +97,73 @@ class JobController extends Controller
         }
 
         return true;
+    }
+
+    /**
+     * Checks whether a job is actually ready for its final production
+     * stage (Ready for Dispatch / Completed): every real BOM material
+     * must be fully issued, and every operation's Job Move "completed"
+     * quantity must meet the job quantity. Returns null when the job
+     * passes, or ['message' => ..., 'details' => [...]] describing
+     * exactly what's short/incomplete when it doesn't. A job with no
+     * components and/or no operations trivially passes that half of the
+     * check — there's nothing to validate.
+     */
+    private function validateJobReadyForFinalStage(Job $job, string $newStatus): ?array
+    {
+        $jobQty = (float) $job->start;
+
+        $components = $job->components()->get();
+        if ($components->isNotEmpty()) {
+            $issuedByCode = MaterialIssueItem::whereHas('issue', function ($q) use ($job) {
+                    $q->where('issue_type', 'job')->where('reference_no', $job->job_number);
+                })
+                ->selectRaw('item_code, SUM(issued_qty) as total_issued')
+                ->groupBy('item_code')
+                ->pluck('total_issued', 'item_code');
+
+            $shortComponents = [];
+            foreach ($components as $component) {
+                $required = (float) $component->qty * $jobQty;
+                if ($required <= 0) {
+                    continue;
+                }
+                $issued = (float) ($issuedByCode[$component->component] ?? 0);
+                if ($issued + 0.0001 < $required) {
+                    $shortComponents[] = "{$component->component}: issued {$issued} of {$required} required";
+                }
+            }
+
+            if (!empty($shortComponents)) {
+                return [
+                    'message' => "Cannot move this job to {$newStatus} — not all materials have been fully issued yet.",
+                    'details' => $shortComponents,
+                ];
+            }
+        }
+
+        $operations = $job->operations()->get();
+        if ($operations->isNotEmpty()) {
+            $movesBySeq = $job->moves()->get()->keyBy('seq');
+
+            $incompleteOperations = [];
+            foreach ($operations as $operation) {
+                $move = $movesBySeq->get($operation->sequence);
+                $completed = $move ? (float) $move->completed : 0;
+                if ($completed + 0.0001 < $jobQty) {
+                    $incompleteOperations[] = "{$operation->operation_code} (seq {$operation->sequence}): completed {$completed} of {$jobQty}";
+                }
+            }
+
+            if (!empty($incompleteOperations)) {
+                return [
+                    'message' => "Cannot move this job to {$newStatus} — not all operations are complete yet.",
+                    'details' => $incompleteOperations,
+                ];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -548,6 +616,25 @@ public function update(Request $request, $id)
             ], 422);
         }
 
+        // Before a job can reach its final production stage, every BOM
+        // material must be fully issued and every operation's Job Move
+        // "completed" quantity must meet the job quantity. This is the
+        // authoritative check (client-side UI shouldn't need to duplicate
+        // it) — same defense-in-depth approach as BOM activation's
+        // validateBomForActivation().
+        if (in_array($newStatus, ['Ready for Dispatch', 'Completed'], true) && $newStatus !== $previousStatus) {
+            $gate = $this->validateJobReadyForFinalStage($job, $newStatus);
+            if ($gate !== null) {
+                DB::rollBack();
+
+                return response()->json([
+                    'success' => false,
+                    'message' => $gate['message'],
+                    'details' => $gate['details'],
+                ], 422);
+            }
+        }
+
         // update job header fields
         $job->update([
             'status' => $newStatus,
@@ -688,6 +775,18 @@ public function updateMoves(Request $request)
         $job = Job::findOrFail($jobId);
         $componentItemCodes = $job->components()->pluck('component')->filter()->unique()->values()->all();
 
+        $previousStatus = $job->status;
+        $requestedStatus = $request->job_status;
+
+        if ($previousStatus === 'Completed' && $requestedStatus && $requestedStatus !== $previousStatus) {
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'This job is Completed and can no longer be modified.',
+            ], 422);
+        }
+
         $moves = $request->moves ?? [];
 
         $finishedGoodsDelta = 0.0;
@@ -742,10 +841,37 @@ public function updateMoves(Request $request)
             ]);
         }
 
-        // 3️⃣ Update job status.
-        if ($request->has('job_status')) {
-            $job->status = $request->job_status;
-            $job->save();
+        // 3️⃣ Update job status. Shop Floor computes this client-side
+        // (calculateJobStatus in ShopFloor.tsx) and posts it here alongside
+        // the move update — same authoritative gate as JobController::update()
+        // must still apply, otherwise completing the last operation on the
+        // shop floor could silently push a job straight to Ready for
+        // Dispatch/Completed without materials fully issued (this endpoint
+        // used to just trust whatever job_status the client sent). Checked
+        // after the moves above are persisted, so it sees this request's own
+        // completed-qty change, not stale data.
+        //
+        // A failed gate does NOT roll back the move/transaction just
+        // recorded above — that's real physical shop-floor progress and
+        // shouldn't be discarded because material issuance paperwork hasn't
+        // caught up. It only holds the status field back; the job stays at
+        // its previous status until the gate passes on a later update.
+        $statusHold = null;
+        if ($request->has('job_status') && $requestedStatus !== $previousStatus) {
+            $gateBlocked = false;
+
+            if (in_array($requestedStatus, ['Ready for Dispatch', 'Completed'], true)) {
+                $gate = $this->validateJobReadyForFinalStage($job, $requestedStatus);
+                if ($gate !== null) {
+                    $gateBlocked = true;
+                    $statusHold = $gate;
+                }
+            }
+
+            if (!$gateBlocked) {
+                $job->status = $requestedStatus;
+                $job->save();
+            }
         }
 
         // 4️⃣ Quantity that just completed its final operation becomes
@@ -795,8 +921,11 @@ public function updateMoves(Request $request)
 
         return response()->json([
             'success' => true,
-            'message' => 'Job moves + status updated successfully',
+            'message' => $statusHold
+                ? 'Move recorded, but job status was not advanced'
+                : 'Job moves + status updated successfully',
             'finished_goods_posted' => $finishedGoodsDelta,
+            'status_hold' => $statusHold,
         ]);
 
     } catch (\Exception $e) {
