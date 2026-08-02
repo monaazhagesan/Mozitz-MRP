@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Truck, Paperclip, FileText, Receipt, MoreVertical, Ban, Send, Mail } from "lucide-react";
+import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Paperclip, FileText, Receipt, MoreVertical, Ban, Send, Mail, Clock, AlertTriangle, Package, Loader2, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 import axios from "axios";
 import {
   Table,
@@ -50,6 +50,7 @@ interface LineItem {
   id: string;
   num: number;
   itemCode: string;
+  itemType?: string;
   description: string;
   hsnSac: string;
   hsnCode?: string; // --- IGNORE ---
@@ -86,8 +87,6 @@ const PurchaseOrders = () => {
   const [open, setOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   const [taxConfigOpen, setTaxConfigOpen] = useState(false);
-  const [shipmentsOpen, setShipmentsOpen] = useState(false);
-  const [selectedLineItem, setSelectedLineItem] = useState<LineItem | null>(null);
   const [inventoryItems, setInventoryItems] = useState<AutocompleteItem[]>([]);
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
@@ -106,8 +105,12 @@ const PurchaseOrders = () => {
   const [itemsPerPage] = useState(10);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  type PoSortField = "po_number" | "vendor" | "date" | "items" | "amount";
+  const [sortField, setSortField] = useState<PoSortField>("date");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const { toast } = useToast();
-  const [shipmentsData, setShipmentsData] = useState<any[]>([]);
   const [currentPO, setCurrentPO] = useState<any | null>(null);
   // Track which PO is being edited
 const [editingPO, setEditingPO] = useState<any>(null);
@@ -230,6 +233,7 @@ const [editingPO, setEditingPO] = useState<any>(null);
           id: item.id,
           item_code: item.itemCode || "-",
           item_name: item.itemName || item.description || "-",
+          item_type: item.itemType || "",
           hsn_code: item.hsnCode || "",
           description: item.description || "-",
           unit_cost: item.purchasePrice ?? 0,
@@ -275,12 +279,6 @@ const [editingPO, setEditingPO] = useState<any>(null);
   }
 };
 
-
-const updateShipment = (index: number, field: string, value: any) => {
-  const updated = [...shipmentsData];
-  updated[index][field] = value;
-  setShipmentsData(updated);
-};
 
   const loadQuotationAndCreatePO = async (quoteId: string) => {
   try {
@@ -481,8 +479,21 @@ const viewPurchaseOrder = async (poNumber: string) => {
     }
   };
 
+  const poStats = useMemo(() => {
+    const active = purchaseOrders.filter((po) => po.status !== "Cancel");
+    const today = new Date().toISOString().split("T")[0];
+    return {
+      total: purchaseOrders.length,
+      totalValue: active.reduce((sum, po) => sum + Number(po.total || 0), 0),
+      awaitingApproval: purchaseOrders.filter((po) => po.status === "Awaiting Approval").length,
+      overdue: purchaseOrders.filter(
+        (po) => po.expected_date && po.expected_date < today && !["Completed", "Cancel"].includes(po.status)
+      ).length,
+    };
+  }, [purchaseOrders]);
+
   const filteredPOs = useMemo(() => {
-    return purchaseOrders.filter((po) => {
+    const filtered = purchaseOrders.filter((po) => {
       if (statusFilter !== "all" && po.status !== statusFilter) return false;
 
       if (searchQuery) {
@@ -493,13 +504,50 @@ const viewPurchaseOrder = async (poNumber: string) => {
         if (!matches) return false;
       }
 
+      // po.expected_date is stored/displayed as an ISO date string, so a
+      // plain string comparison against the date-input values is safe here.
+      if (dateFrom && (!po.expected_date || po.expected_date < dateFrom)) return false;
+      if (dateTo && (!po.expected_date || po.expected_date > dateTo)) return false;
+
       return true;
     });
-  }, [purchaseOrders, searchQuery, statusFilter]);
+
+    const direction = sortDirection === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      switch (sortField) {
+        case "po_number":
+          return direction * (a.po_number || "").localeCompare(b.po_number || "");
+        case "vendor":
+          return direction * (a.vendor || "").localeCompare(b.vendor || "");
+        case "date":
+          return direction * (a.expected_date || "").localeCompare(b.expected_date || "");
+        case "items":
+          return direction * ((a.line_items_count ?? 0) - (b.line_items_count ?? 0));
+        case "amount":
+          return direction * (Number(a.total || 0) - Number(b.total || 0));
+        default:
+          return 0;
+      }
+    });
+  }, [purchaseOrders, searchQuery, statusFilter, dateFrom, dateTo, sortField, sortDirection]);
+
+  const handleSort = (field: PoSortField) => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortField(field);
+    setSortDirection(field === "date" ? "desc" : "asc");
+  };
+
+  const sortIcon = (field: PoSortField) => {
+    if (sortField !== field) return <ArrowUpDown className="h-3.5 w-3.5" />;
+    return sortDirection === "asc" ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" />;
+  };
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, statusFilter]);
+  }, [searchQuery, statusFilter, dateFrom, dateTo]);
 
  const printPDF = async (poNumber: string) => {
   try {
@@ -551,6 +599,7 @@ const viewPurchaseOrder = async (poNumber: string) => {
       id: Date.now().toString(),
       num: lineItems.length + 1,
       itemCode: "",
+      itemType: "",
       description: "",
       hsnSac: "",
       hsnCode: "",
@@ -621,7 +670,7 @@ const viewPurchaseOrder = async (poNumber: string) => {
     }));
   };
 
-  const handleItemSelect = (lineItemId: string, item: { item_code: string; item_name: string; hsn_code?: string; description: string | null; unit_cost: number | null }) => {
+  const handleItemSelect = (lineItemId: string, item: { item_code: string; item_name: string; item_type?: string; hsn_code?: string; description: string | null; unit_cost: number | null }) => {
     setLineItems(lineItems.map(lineItem => {
       if (lineItem.id === lineItemId) {
         const price = item.unit_cost || 0;
@@ -632,6 +681,7 @@ const viewPurchaseOrder = async (poNumber: string) => {
         return {
           ...lineItem,
           itemCode: item.item_code,
+          itemType: item.item_type || "",
           hsnCode: item.hsn_code ?? "",
           description: item.item_name || item.description || "",
           price: price,
@@ -767,6 +817,7 @@ const handleSubmit = async () => {
      po_id: poId,
       line_num: index + 1,
       item_code: item.itemCode,
+      item_type: item.itemType || null,
       hsn_code: item.hsnCode,
       description: item.description || null,
       quantity: item.quantity,
@@ -802,30 +853,6 @@ const handleSubmit = async () => {
     });
 
     await axios.post("/api/purchase-order-taxes", { taxes: taxesToInsert });
-
-    // ---------------------------
-    // Insert shipments
-    // ---------------------------
-    if (shipmentsData?.length > 0) {
-      // Optional: delete old shipments if editing
-      if (editingPO?.id) {
-        await axios.delete(`/api/purchase-order-shipments/${poData.id}`);
-      }
-
-      const shipmentsToInsert = shipmentsData.map((s) => ({
-        po_id: poData.id,
-        line_num: s.lineNum,
-        org: s.org || null,
-        ship_to: s.shipTo,
-        quantity: s.quantity,
-        uom: s.uom || "Each",
-        promised_date: s.promisedDate || null,
-        need_by: s.needBy || null,
-        original_promise: s.originalPromise || null,
-      }));
-
-      await axios.post("/api/purchase-order-shipments", { shipments: shipmentsToInsert });
-    }
 
     // ---------------------------
     // Upload any reference documents staged before the PO existed
@@ -972,6 +999,7 @@ const handleSubmit = async () => {
   const mappedLineItems = (poDetails.lines || []).map((item: any, index: number) => ({
   id: item.id || index,
   itemCode: item.item_code || "",
+  itemType: item.item_type || "",
   hsnCode: item.hsn_code || "",
   description: item.description || "",
   quantity: Number(item.quantity) || 0,
@@ -985,20 +1013,6 @@ const handleSubmit = async () => {
 
 console.log("Mapped Line Items:", mappedLineItems); // 🔹 Debug
 setLineItems(mappedLineItems);
-
-
-const mappedShipments = (poDetails.shipments || []).map((s: any, index: number) => ({
-  lineNum: s.line_num || index + 1,
-  org: s.org || "",
-  shipTo: s.ship_to || "",
-  quantity: Number(s.quantity) || 0,
-  uom: s.uom || "Each",
-  promisedDate: s.promised_date || "",
-  needBy: s.need_by || "",
-  originalPromise: s.original_promise || "",
-}));
-console.log("Mapped Shipments:", mappedShipments);
-setShipmentsData(mappedShipments);
 
   // Debug tax config
   const newTaxConfig = {
@@ -1198,6 +1212,39 @@ const handleDeletePersistedDocument = async (documentId: string) => {
           </div>
         </div>
 
+        {/* Stat cards */}
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          {[
+            { label: "Total Purchase Orders", value: poStats.total, icon: ShoppingCart, tone: "primary" as const },
+            { label: "Total Value", value: `₹${poStats.totalValue.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`, icon: Receipt, tone: "success" as const },
+            { label: "Awaiting Approval", value: poStats.awaitingApproval, icon: Clock, tone: "warning" as const },
+            { label: "Overdue", value: poStats.overdue, icon: AlertTriangle, tone: "destructive" as const },
+          ].map(({ label, value, icon: Icon, tone }) => (
+            <div
+              key={label}
+              className="flex items-center gap-4 rounded-lg border bg-card p-4 shadow-sm transition-shadow hover:shadow-md"
+            >
+              <div
+                className={cn(
+                  "flex h-11 w-11 shrink-0 items-center justify-center rounded-full",
+                  tone === "primary" && "bg-primary/10 text-primary",
+                  tone === "success" && "bg-success/10 text-success",
+                  tone === "warning" && "bg-warning/10 text-warning",
+                  tone === "destructive" && "bg-destructive/10 text-destructive"
+                )}
+              >
+                <Icon className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-muted-foreground">{label}</div>
+                <div className={cn("mt-0.5 text-2xl font-semibold tabular-nums", tone === "destructive" && poStats.overdue > 0 && "text-destructive")}>
+                  {value}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
 
         {/* Create/Edit PO Dialog */}
         <Dialog open={open} onOpenChange={setOpen}>
@@ -1208,7 +1255,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                 {editingPO ? `Edit Purchase Order — ${formData.poNumber}` : "Create Purchase Order"}
               </DialogTitle>
               <DialogDescription>
-                Build a purchase order with line items, tax, and shipment details.
+                Build a purchase order with line items and tax details.
               </DialogDescription>
             </DialogHeader>
 
@@ -1216,12 +1263,12 @@ const handleDeletePersistedDocument = async (documentId: string) => {
               {/* Header Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Operating Unit</Label>
+                  <Label className="text-xs text-muted-foreground">Warehouse</Label>
                   <Select
                     value={formData.operatingUnit}
                     onValueChange={(v) => setFormData(prev => ({ ...prev, operatingUnit: v }))}
                   >
-                    <SelectTrigger><SelectValue placeholder="Select operating unit" /></SelectTrigger>
+                    <SelectTrigger><SelectValue placeholder="Select warehouse" /></SelectTrigger>
                     <SelectContent>
                       {locations
                         .filter((location: any) => location.location_name)
@@ -1244,6 +1291,8 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                       <SelectItem value="Standard Purchase Order">Standard Purchase Order</SelectItem>
                       <SelectItem value="Blanket Purchase Order">Blanket Purchase Order</SelectItem>
                       <SelectItem value="Contract Purchase Order">Contract Purchase Order</SelectItem>
+                      <SelectItem value="Purchase Order">Purchase Order</SelectItem>
+                      <SelectItem value="Ready for Dispatch">Ready for Dispatch</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1251,14 +1300,6 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                   <Label className="text-xs text-muted-foreground">PO Number</Label>
                   <Input value={formData.poNumber} readOnly className="bg-muted/50 text-muted-foreground" />
                 </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Revision</Label>
-                  <Input
-                    value={formData.revision}
-                    onChange={(e) => setFormData(prev => ({ ...prev, revision: e.target.value }))}
-                  />
-                </div>
-
                 <div className="space-y-1.5">
                   <Label className="text-xs text-muted-foreground">Supplier</Label>
                   <Select value={formData.supplier} onValueChange={handleSupplierChange}>
@@ -1362,6 +1403,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                     <Table>
                       <TableHeader className="sticky top-0 bg-muted/40">
                         <TableRow>
+                          <TableHead className="text-xs w-28">Item Type</TableHead>
                           <TableHead className="text-xs w-10">#</TableHead>
                           <TableHead className="text-xs">Item Code</TableHead>
                           {taxConfig.taxType === "GST (India)" && (
@@ -1393,6 +1435,11 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                       <TableBody>
                         {lineItems.map((item, index) => (
                           <TableRow key={item.id}>
+                            <TableCell>
+                              <Badge variant="outline" className="text-[11px] font-normal whitespace-nowrap">
+                                {item.itemType || "—"}
+                              </Badge>
+                            </TableCell>
                             <TableCell className="text-sm text-muted-foreground">{index + 1}</TableCell>
                             <TableCell className="min-w-[220px]">
                               <ItemAutocompleteInput
@@ -1530,7 +1577,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         ))}
                         {lineItems.length === 0 && (
                           <TableRow>
-                            <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
+                            <TableCell colSpan={9} className="text-center py-8 text-muted-foreground">
                               No line items. Click "Add Item" below to add one.
                             </TableCell>
                           </TableRow>
@@ -1743,33 +1790,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
               </Tabs>
             </div>
 
-            <DialogFooter className="px-6 py-4 border-t sm:justify-between">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  const shipments = lineItems.map((item, index) => ({
-                    lineNum: index + 1,
-                    org: "V1",
-                    shipTo: formData.shipTo,
-                    quantity: item.quantity,
-                    uom: "Each",
-                    promisedDate: "",
-                    needBy: formData.expectedDate || "",
-                    originalPromise: "",
-                  }));
-
-                  setShipmentsData(shipments);
-
-                  if (lineItems.length > 0) {
-                    setSelectedLineItem(lineItems[0]);
-                  }
-
-                  setShipmentsOpen(true);
-                }}
-              >
-                <Truck className="h-4 w-4 mr-2" />
-                Shipments
-              </Button>
+            <DialogFooter className="px-6 py-4 border-t sm:justify-end">
               <div className="flex gap-2">
                 <Button variant="outline" onClick={() => setOpen(false)}>
                   Cancel
@@ -1952,142 +1973,11 @@ const handleDeletePersistedDocument = async (documentId: string) => {
           </DialogContent>
         </Dialog>
 
-        {/* Shipments Dialog */}
-        <Dialog open={shipmentsOpen} onOpenChange={setShipmentsOpen}>
-          <DialogContent className="max-w-4xl max-h-[85vh] flex flex-col">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Truck className="h-5 w-5 text-primary" />
-                Shipments — {formData.poNumber}
-              </DialogTitle>
-              <DialogDescription>
-                Set the ship-to location, quantity, and dates for each line item.
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="flex-1 overflow-auto border rounded-lg">
-              <Table>
-                <TableHeader className="sticky top-0 bg-muted/40">
-                  <TableRow>
-                    <TableHead className="text-xs w-10">#</TableHead>
-                    <TableHead className="text-xs">Ship-To</TableHead>
-                    <TableHead className="text-xs">UOM</TableHead>
-                    <TableHead className="text-xs">Quantity</TableHead>
-                    <TableHead className="text-xs">Promised Date</TableHead>
-                    <TableHead className="text-xs">Need-By</TableHead>
-                    <TableHead className="text-xs">Original Promise</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {lineItems.map((item, index) => (
-                    <TableRow
-                      key={item.id}
-                      className={cn("cursor-pointer", selectedLineItem?.id === item.id && "bg-accent")}
-                      onClick={() => setSelectedLineItem(item)}
-                    >
-                      <TableCell className="text-sm text-muted-foreground">{index + 1}</TableCell>
-                      <TableCell>
-                        <Select
-                          value={shipmentsData[index]?.shipTo || ""}
-                          onValueChange={(v) => updateShipment(index, "shipTo", v)}
-                        >
-                          <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="L1 - LeaseQA">L1 - LeaseQA</SelectItem>
-                            <SelectItem value="L2 - Warehouse">L2 - Warehouse</SelectItem>
-                            <SelectItem value="L3 - Factory">L3 - Factory</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </TableCell>
-                      <TableCell>
-                        <Select
-                          value={shipmentsData[index]?.uom || "Each"}
-                          onValueChange={(v) => updateShipment(index, "uom", v)}
-                        >
-                          <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="Each">Each</SelectItem>
-                            <SelectItem value="Kg">Kg</SelectItem>
-                            <SelectItem value="Box">Box</SelectItem>
-                            <SelectItem value="Pcs">Pcs</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          type="number"
-                          value={shipmentsData[index]?.quantity || ""}
-                          onChange={(e) => updateShipment(index, "quantity", Number(e.target.value))}
-                          className="h-8 w-20"
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          type="date"
-                          value={shipmentsData[index]?.promisedDate || ""}
-                          onChange={(e) => updateShipment(index, "promisedDate", e.target.value)}
-                          className="h-8"
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          type="date"
-                          value={shipmentsData[index]?.needBy || ""}
-                          onChange={(e) => updateShipment(index, "needBy", e.target.value)}
-                          className="h-8"
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          type="date"
-                          value={shipmentsData[index]?.originalPromise || ""}
-                          onChange={(e) => updateShipment(index, "originalPromise", e.target.value)}
-                          className="h-8"
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {lineItems.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
-                        No line items to ship yet — add items on the Lines tab first.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-
-            {selectedLineItem && (
-              <div className="flex items-center gap-4 rounded-lg border bg-muted/20 px-4 py-2 text-sm">
-                <span className="text-muted-foreground">Line {lineItems.findIndex(i => i.id === selectedLineItem.id) + 1}</span>
-                <span className="font-medium">{selectedLineItem.itemCode}</span>
-                <span className="text-muted-foreground truncate">{selectedLineItem.description}</span>
-              </div>
-            )}
-
-            <DialogFooter>
-              <Button
-                onClick={() => {
-                  toast({
-                    title: "Shipments Saved",
-                    description: "Shipment details have been stored.",
-                  });
-
-                  setShipmentsOpen(false);
-                }}
-              >
-                Save
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
         {/* Search & Filters */}
         <Card>
           <CardContent className="pt-6">
-            <div className="flex gap-4">
-              <div className="flex-1">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="min-w-[220px] flex-1">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
@@ -2097,6 +1987,34 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                 </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label className="text-xs text-muted-foreground whitespace-nowrap">Delivery date</Label>
+                <Input
+                  type="date"
+                  className="w-40"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  onClick={(e: any) => e.currentTarget.showPicker?.()}
+                />
+                <span className="text-xs text-muted-foreground">to</span>
+                <Input
+                  type="date"
+                  className="w-40"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  onClick={(e: any) => e.currentTarget.showPicker?.()}
+                />
+                {(dateFrom || dateTo) && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 px-2 text-xs"
+                    onClick={() => { setDateFrom(""); setDateTo(""); }}
+                  >
+                    Clear
+                  </Button>
+                )}
               </div>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
                 <SelectTrigger className="w-48">
@@ -2116,52 +2034,98 @@ const handleDeletePersistedDocument = async (documentId: string) => {
         </Card>
 
         {/* Purchase Orders Table */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Purchase Orders</CardTitle>
+        <Card className="overflow-hidden">
+          <CardHeader className="flex flex-row items-center justify-between border-b bg-portal-fieldset py-4">
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-sm font-semibold">Purchase Orders</CardTitle>
+              {!loading && (
+                <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] font-medium tabular-nums">
+                  {filteredPOs.length}
+                </Badge>
+              )}
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-0">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>PO Number</TableHead>
-                  <TableHead>Vendor</TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Items</TableHead>
-                  <TableHead>Amount</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => handleSort("po_number")}>
+                      PO Number {sortIcon("po_number")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => handleSort("vendor")}>
+                      Vendor {sortIcon("vendor")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <button className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => handleSort("date")}>
+                      Date {sortIcon("date")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Status</TableHead>
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground text-right">
+                    <button className="inline-flex items-center gap-1 hover:text-foreground ml-auto" onClick={() => handleSort("items")}>
+                      Items {sortIcon("items")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground text-right">
+                    <button className="inline-flex items-center gap-1 hover:text-foreground ml-auto" onClick={() => handleSort("amount")}>
+                      Amount {sortIcon("amount")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {loading ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
-                      Loading purchase orders...
+                    <TableCell colSpan={7} className="text-center text-muted-foreground py-10">
+                      <span className="inline-flex items-center gap-2">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Loading purchase orders…
+                      </span>
                     </TableCell>
                   </TableRow>
                 ) : filteredPOs.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
-                      {purchaseOrders.length === 0
-                        ? "No purchase orders found. Create your first PO to get started."
-                        : "No purchase orders match the current search/filter."}
+                    <TableCell colSpan={7} className="py-12 text-center">
+                      <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
+                        <Package className="h-8 w-8 opacity-40" />
+                        <p className="text-sm font-medium text-foreground">
+                          {purchaseOrders.length === 0 ? "No purchase orders yet" : "No matching purchase orders"}
+                        </p>
+                        <p className="text-xs">
+                          {purchaseOrders.length === 0
+                            ? "Create your first PO to get started."
+                            : "Try a different search term or status filter."}
+                        </p>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ) : (
                   filteredPOs
                     .slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
                     .map((po) => {
-                    const totalAmount = po.purchase_order_items?.reduce((sum: number, item: any) => 
+                    const totalAmount = po.purchase_order_items?.reduce((sum: number, item: any) =>
                       sum + Number(item.total || 0), 0
                     ) || 0;
                     const itemCount = po.purchase_order_items?.length || 0;
 
                     return (
-                      <TableRow key={po.po_number}>
-                        <TableCell className="font-medium">{po.po_number}</TableCell>
-                        <TableCell>{po.vendor}</TableCell>
-                        <TableCell>
+                      <TableRow key={po.po_number} className="hover:bg-muted/40">
+                        <TableCell className="font-medium">
+                          <button
+                            type="button"
+                            className="font-mono text-xs font-semibold text-primary hover:underline"
+                            onClick={() => viewPurchaseOrder(po.po_number)}
+                          >
+                            {po.po_number}
+                          </button>
+                        </TableCell>
+                        <TableCell className="font-medium">{po.vendor}</TableCell>
+                        <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                         {po.expected_date ? new Date(po.expected_date).toISOString().split('T')[0] : 'N/A'}
                       </TableCell>
                         <TableCell>
@@ -2170,8 +2134,8 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                             {getSentBadge(po)}
                           </div>
                         </TableCell>
-                        <TableCell>{po.line_items_count ?? 0}</TableCell>
-                      <TableCell>
+                        <TableCell className="text-right tabular-nums">{po.line_items_count ?? 0}</TableCell>
+                      <TableCell className="text-right tabular-nums font-medium">
                             {po.total != null
                               ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(po.total)
                               : '₹0.00'}

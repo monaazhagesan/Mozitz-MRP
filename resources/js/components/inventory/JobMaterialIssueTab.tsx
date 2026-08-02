@@ -36,7 +36,19 @@ interface BomIssueRow {
   // the materials below it belong to) — it was never reserved as stock
   // for this job, so it can't be issued itself; only real materials can.
   isSubAssembly: boolean;
+  // Empty string = let the backend auto-pick via FEFO (nearest expiry
+  // first). Only shown/selectable when the item has batches available.
+  batchNumber: string;
 }
+
+interface AvailableBatch {
+  batch_number: string;
+  quantity: number;
+  expiration_date: string | null;
+  location_id: string | null;
+}
+
+type LocationOption = { id: string; location_name: string };
 
 interface SelectedJob {
   jobNumber: string;
@@ -70,8 +82,20 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
   const [rows, setRows] = useState<BomIssueRow[]>([]);
 
   const [warehouse, setWarehouse] = useState("Main Warehouse");
+  const [locationId, setLocationId] = useState<string>("");
+  const [locations, setLocations] = useState<LocationOption[]>([]);
   const [remarks, setRemarks] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // item_code -> its available batches, nearest expiry first (FEFO order) —
+  // used both to default each row to "Auto (FEFO)" and to let the user
+  // override to a specific batch.
+  const [batchesByItem, setBatchesByItem] = useState<Map<string, AvailableBatch[]>>(new Map());
+
+  useEffect(() => {
+    axios.get("/api/locations")
+      .then(res => setLocations(res.data?.data ?? []))
+      .catch(() => setLocations([]));
+  }, []);
 
   const fetchIssues = async () => {
     setLoadingIssues(true);
@@ -124,7 +148,9 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
     setJob(null);
     setRows([]);
     setWarehouse("Main Warehouse");
+    setLocationId("");
     setRemarks("");
+    setBatchesByItem(new Map());
   };
 
   const handleOpenDialog = () => {
@@ -222,6 +248,34 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
         onHandMap.set(i.itemCode ?? i.item_code, Number(i.quantityOnHand ?? i.quantity_on_hand ?? 0));
       });
 
+      // Batch availability for FEFO display/override — items without batch
+      // tracking simply won't appear in this map, and their row shows no
+      // batch picker at all.
+      try {
+        const batchRes = await axios.get("/api/batches");
+        const grouped = new Map<string, AvailableBatch[]>();
+        (batchRes.data?.batches || []).forEach((b: any) => {
+          const list = grouped.get(b.item_code) || [];
+          list.push({
+            batch_number: b.batch_number,
+            quantity: Number(b.quantity),
+            expiration_date: b.expiration_date,
+            location_id: b.location_id,
+          });
+          grouped.set(b.item_code, list);
+        });
+        // Nearest expiry first, no-expiry batches last — mirrors
+        // BatchStockService::consume's FEFO ordering server-side.
+        grouped.forEach((list) => list.sort((a, b) => {
+          if (!a.expiration_date) return 1;
+          if (!b.expiration_date) return -1;
+          return a.expiration_date.localeCompare(b.expiration_date);
+        }));
+        setBatchesByItem(grouped);
+      } catch {
+        setBatchesByItem(new Map());
+      }
+
       const newRows: BomIssueRow[] = components.map((c: any) => ({
         itemCode: c.component,
         itemName: c.description || c.component,
@@ -231,6 +285,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
         remainingToIssue: remainingMap.get(c.component) || 0,
         issueQty: "0",
         isSubAssembly: !!c.isSubAssembly,
+        batchNumber: "",
       }));
 
       setRows(newRows);
@@ -260,6 +315,10 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
 
   const updateIssueQty = (itemCode: string, value: string) => {
     setRows((prev) => prev.map((r) => (r.itemCode === itemCode ? { ...r, issueQty: value } : r)));
+  };
+
+  const updateBatchNumber = (itemCode: string, value: string) => {
+    setRows((prev) => prev.map((r) => (r.itemCode === itemCode ? { ...r, batchNumber: value === "auto" ? "" : value } : r)));
   };
 
   const rowError = (row: BomIssueRow): string | null => {
@@ -306,6 +365,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
         item_name: r.itemName,
         uom: r.uom,
         issued_qty: Number(r.issueQty),
+        batch_number: r.batchNumber || undefined,
       }));
 
     setSubmitting(true);
@@ -313,6 +373,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
       await axios.post("/api/material-issues", {
         job_number: job.jobNumber,
         warehouse,
+        location_id: locationId || undefined,
         issued_by: "Current User",
         remarks,
         items,
@@ -411,7 +472,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
           </DialogHeader>
 
           <div className="space-y-6">
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid grid-cols-4 gap-4">
               <div className="space-y-2">
                 <Label>Issue No</Label>
                 <Input value={generateIssueNo()} disabled className="bg-muted/50 text-muted-foreground" />
@@ -428,6 +489,20 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Main Warehouse">Main Warehouse</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Location</Label>
+                <Select value={locationId || "none"} onValueChange={(v) => setLocationId(v === "none" ? "" : v)}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Any" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Any</SelectItem>
+                    {locations.map((loc) => (
+                      <SelectItem key={loc.id} value={loc.id}>{loc.location_name}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -483,6 +558,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
                           <TableHead className="text-right">Required Qty</TableHead>
                           <TableHead className="text-right">On-Hand Qty</TableHead>
                           <TableHead className="text-right">Remaining To Issue</TableHead>
+                          <TableHead>Batch</TableHead>
                           <TableHead className="text-right">Issue Qty</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -505,6 +581,37 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
                               <TableCell className="text-right">{row.requiredQty}</TableCell>
                               <TableCell className="text-right">{row.onHand}</TableCell>
                               <TableCell className="text-right">{row.isSubAssembly ? "—" : row.remainingToIssue}</TableCell>
+                              <TableCell>
+                                {(() => {
+                                  const available = batchesByItem.get(row.itemCode);
+                                  if (row.isSubAssembly || !available || available.length === 0) {
+                                    return <span className="text-xs text-muted-foreground">—</span>;
+                                  }
+                                  const nearest = available[0];
+                                  return (
+                                    <div className="flex flex-col gap-0.5">
+                                      <Select value={row.batchNumber || "auto"} onValueChange={(v) => updateBatchNumber(row.itemCode, v)}>
+                                        <SelectTrigger className="h-8 w-40 text-xs">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          <SelectItem value="auto">Auto (FEFO)</SelectItem>
+                                          {available.map((b) => (
+                                            <SelectItem key={b.batch_number} value={b.batch_number}>
+                                              {b.batch_number} ({b.quantity})
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                      {!row.batchNumber && nearest.expiration_date && (
+                                        <span className="text-[11px] text-muted-foreground">
+                                          Nearest expiry: {nearest.expiration_date}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </TableCell>
                               <TableCell className="text-right">
                                 {row.isSubAssembly ? (
                                   <span className="text-xs text-muted-foreground">Not issued directly</span>

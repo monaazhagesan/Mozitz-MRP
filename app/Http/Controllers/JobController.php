@@ -19,6 +19,7 @@ use App\Models\MoveTransaction;
 use App\Models\BomHeader;
 use App\Models\MaterialIssueItem;
 use App\Services\JobProductionSyncService;
+use App\Services\BatchStockService;
 
 class JobController extends Controller
 {
@@ -906,6 +907,19 @@ public function updateMoves(Request $request)
                 'quantity' => $finishedGoodsDelta,
                 'notes' => "Completed via shop floor move transaction for job {$job->job_number}",
             ]);
+
+            // One batch per job run (not per move transaction) — a second
+            // partial completion later today for the same job upserts into
+            // the same batch rather than fragmenting into a new one.
+            BatchStockService::receive(
+                $job->assembly,
+                $finishedGoodsDelta,
+                "JOB-{$job->job_number}-" . now()->format('Ymd'),
+                null,
+                null,
+                'Job',
+                $job->job_number
+            );
         }
 
         DB::commit();

@@ -21,6 +21,7 @@ class MaterialIssue extends Model
         'reference_name',
         'issued_by',
         'warehouse',
+        'location_id',
         'remarks',
         'status',
     ];

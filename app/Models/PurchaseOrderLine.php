@@ -22,6 +22,7 @@ class PurchaseOrderLine extends Model
         'po_id',
         'line_num',
         'item_code',
+        'item_type',
          'hsn_code',
         'description',
         'quantity',

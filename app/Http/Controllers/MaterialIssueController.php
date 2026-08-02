@@ -10,6 +10,7 @@ use App\Models\Job;
 use App\Models\JobAllocation;
 use App\Models\JobQuantity;
 use App\Models\StockTransaction;
+use App\Services\BatchStockService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
 
@@ -62,6 +63,7 @@ class MaterialIssueController extends Controller
         $data = $request->validate([
             'job_number' => 'required|string',
             'warehouse' => 'nullable|string',
+            'location_id' => 'nullable|string|exists:locations,id',
             'issued_by' => 'nullable|string',
             'remarks' => 'nullable|string',
             'items' => 'required|array|min:1',
@@ -69,6 +71,7 @@ class MaterialIssueController extends Controller
             'items.*.item_name' => 'nullable|string',
             'items.*.uom' => 'nullable|string',
             'items.*.issued_qty' => 'required|numeric|min:0.0001',
+            'items.*.batch_number' => 'nullable|string|max:100',
         ]);
 
         DB::beginTransaction();
@@ -157,6 +160,7 @@ class MaterialIssueController extends Controller
                         'reference_name' => $job->product_name,
                         'issued_by' => $data['issued_by'] ?? null,
                         'warehouse' => $data['warehouse'] ?? null,
+                        'location_id' => $data['location_id'] ?? null,
                         'remarks' => $data['remarks'] ?? null,
                         'status' => 'Issued',
                     ]);
@@ -201,14 +205,62 @@ class MaterialIssueController extends Controller
                     'notes' => "Issued {$issuedQty} to job {$data['job_number']}",
                 ]);
 
-                MaterialIssueItem::create([
-                    'material_issue_id' => $issue->id,
-                    'item_code' => $item['item_code'],
-                    'item_name' => $item['item_name'] ?? null,
-                    'uom' => $item['uom'] ?? null,
-                    'issued_qty' => $issuedQty,
-                    'available_stock' => $stock ? (float) $stock->quantity_on_hand : 0,
-                ]);
+                // Batch-tracked items: draw via FEFO (or the caller's
+                // explicit batch_number override), and write one
+                // MaterialIssueItem row per batch actually drawn from —
+                // physical quantity_on_hand/allocated_quantity above are
+                // unaffected either way, this is purely which batch(es) get
+                // the audit trail. Non-tracked items keep today's single row.
+                $availableStock = $stock ? (float) $stock->quantity_on_hand : 0;
+                $drawnBatches = BatchStockService::consume(
+                    $item['item_code'],
+                    $issuedQty,
+                    $item['batch_number'] ?? null,
+                    $data['location_id'] ?? null,
+                    'Job',
+                    $data['job_number']
+                );
+
+                if (empty($drawnBatches)) {
+                    MaterialIssueItem::create([
+                        'material_issue_id' => $issue->id,
+                        'item_code' => $item['item_code'],
+                        'item_name' => $item['item_name'] ?? null,
+                        'uom' => $item['uom'] ?? null,
+                        'issued_qty' => $issuedQty,
+                        'available_stock' => $availableStock,
+                    ]);
+                } else {
+                    $attributedQty = 0.0;
+                    foreach ($drawnBatches as $draw) {
+                        $attributedQty += $draw['quantity'];
+                        MaterialIssueItem::create([
+                            'material_issue_id' => $issue->id,
+                            'item_code' => $item['item_code'],
+                            'item_name' => $item['item_name'] ?? null,
+                            'uom' => $item['uom'] ?? null,
+                            'issued_qty' => $draw['quantity'],
+                            'available_stock' => $availableStock,
+                            'batch_number' => $draw['batch_number'],
+                        ]);
+                    }
+
+                    // Batches didn't fully cover what was issued (some
+                    // on-hand stock predates batch tracking) — record the
+                    // rest with no batch reference so issued_qty still sums
+                    // to the full amount taken.
+                    $unattributed = round($issuedQty - $attributedQty, 3);
+                    if ($unattributed > 0.0001) {
+                        MaterialIssueItem::create([
+                            'material_issue_id' => $issue->id,
+                            'item_code' => $item['item_code'],
+                            'item_name' => $item['item_name'] ?? null,
+                            'uom' => $item['uom'] ?? null,
+                            'issued_qty' => $unattributed,
+                            'available_stock' => $availableStock,
+                        ]);
+                    }
+                }
 
                 // Keep the job's Quantities snapshot (shown in View Job / Planning)
                 // in sync with what's actually been issued.

@@ -826,6 +826,23 @@ const checkAndLoadBom = async (code: string) => {
     return;
   }
 
+  // loadItemData (triggered by selecting the Assembly) fetches the BOM
+  // header, then recursively explodes every sub-assembly's own materials —
+  // several sequential/parallel requests that can still be in flight when
+  // a user selects the item and clicks Create Job right away. Submitting
+  // mid-fetch used to silently create the job with bomItems still at its
+  // initial empty state — a real job (JOB-000007, PRD-001) got created with
+  // zero components this way despite its BOM having 5 components, purely
+  // because the click landed before loadItemData resolved.
+  if (loadingOps) {
+    toast({
+      title: "Still loading this item's BOM",
+      description: "Hang on a moment — materials and routing are still being fetched for this assembly.",
+      variant: "destructive",
+    });
+    return;
+  }
+
   // bomItems includes sub-assembly (MC) rows purely for display — only
   // the actual materials should ever be reserved as stock for this job.
   onCreateJob(
@@ -1802,8 +1819,8 @@ const checkAndLoadBom = async (code: string) => {
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleCreateJob}>
-            Create Job
+          <Button onClick={handleCreateJob} disabled={loadingOps}>
+            {loadingOps ? "Loading BOM…" : "Create Job"}
           </Button>
         </div>
       </DialogContent>

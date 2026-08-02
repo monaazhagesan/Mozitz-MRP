@@ -7,6 +7,7 @@ export interface AutocompleteItem {
   id: string;
   item_code: string;
   item_name: string;
+  item_type?: string;
   hsn_code?: string;
   description: string | null;
   unit_cost: number | null;

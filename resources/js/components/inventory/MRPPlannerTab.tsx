@@ -41,7 +41,6 @@ import {
   Search,
   Trash2,
   Edit,
-  Eye,
   Calculator,
   TrendingDown,
   Package,
@@ -51,9 +50,12 @@ import {
   Check,
   X,
   GitBranch,
+  MapPin,
+  Wallet,
 
   Info,
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import ItemTransactionsTab from "@/components/inventory/ItemTransactionsTab";
 import { ClipboardList, Lock } from "lucide-react";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
@@ -192,7 +194,12 @@ function compute(item: MRPItem): ComputedRow {
   const shortage = available;
 
   let suggestion: Suggestion = "Sufficient";
-  if (available < 0) suggestion = "Deficit";
+  // Over-allocated (available < 0) and a genuine unmet job requirement
+  // (netReq > 0, e.g. zero stock against open Jobs' BOM demand) are both
+  // real deficits — checking only `available` missed the second case
+  // entirely, since an item that's simply never been stocked has
+  // available = onHand - allocated = 0 - 0 = 0, which isn't negative.
+  if (available < 0 || netReq > 0) suggestion = "Deficit";
   else if (reorder != null && onHand < Number(reorder))
     suggestion = "Below Reorder";
 
@@ -229,6 +236,8 @@ function generateItemCode(type: string, items: MRPItem[]) {
 // column header — describes what the figure means and, where it isn't
 // self-evident, how it's derived.
 const COLUMN_INFO: Record<string, string> = {
+  "Average Cost": "This item's unit cost, as set on its record.",
+  "Value in Stock": "On Hand × Average Cost — what's currently on hand is worth, at cost.",
   "On Hand": "Physical quantity currently in the warehouse, whether or not it's reserved.",
   Allocated: "Quantity already reserved for open Jobs' components — not free to commit elsewhere.",
   Available: "On Hand minus Allocated. What's actually free to use right now.",
@@ -1226,6 +1235,12 @@ export default function MRPPlannerTab() {
   const [isNew, setIsNew] = useState(false);
 
   const [locations, setLocations] = useState<{ id: string; location_name: string }[]>([]);
+  // Per-location stock quantities (warehouse_stock rows), used to scope the
+  // On Hand / Available columns to a single selected warehouse instead of
+  // the org-wide total. "all" (the default) keeps today's org-wide figures.
+  const [warehouseStock, setWarehouseStock] = useState<{ item_code: string; location_id: string; quantity_on_hand: number }[]>([]);
+  const [selectedLocationId, setSelectedLocationId] = useState<string>("all");
+  const navigate = useNavigate();
 
   const [receiptType, setReceiptType] = useState("");
 const [receiptDate, setReceiptDate] = useState("");
@@ -1235,6 +1250,10 @@ const [addQty, setAddQty] = useState(0);
 
 const [viewDetailsOpen, setViewDetailsOpen] = useState(false);
 const [selectedItem, setSelectedItem] = useState<any | null>(null);
+// Keeps the raw row (not the reshaped `selectedItem` display object) so the
+// Item Details dialog's Edit button can hand it straight to openEdit,
+// exactly like the table's own pencil icon does.
+const [selectedItemRow, setSelectedItemRow] = useState<ComputedRow | null>(null);
 
 const [materialRows, setMaterialRows] = useState<NewMaterialRow[]>([]);
 const [operationRows, setOperationRows] = useState<NewOperationRow[]>([]);
@@ -1541,9 +1560,45 @@ const syncAllocatedFromActiveJobs = async () => {
       }
     };
     fetchLocations();
+
+    const fetchWarehouseStock = async () => {
+      try {
+        const res = await axios.get("/api/warehouse-stock");
+        const data = Array.isArray(res.data) ? res.data : res.data?.data || [];
+        setWarehouseStock(
+          data.map((r: any) => ({
+            item_code: r.item_code,
+            location_id: r.location_id,
+            quantity_on_hand: Number(r.quantity_on_hand ?? 0),
+          }))
+        );
+      } catch {
+        // Per-location breakdown just won't be available; "All locations" still works.
+      }
+    };
+    fetchWarehouseStock();
   }, []);
 
-  const computed = useMemo(() => items.map(compute), [items]);
+  // On Hand scoped to the selected warehouse — same item list, but On Hand
+  // (and therefore Available, since Available = On Hand − Allocated) reflects
+  // only that location's warehouse_stock rows instead of the org-wide total.
+  const locationScopedItems = useMemo(() => {
+    if (selectedLocationId === "all") return items;
+
+    const onHandByItem = new Map<string, number>();
+    warehouseStock
+      .filter((row) => row.location_id === selectedLocationId)
+      .forEach((row) => {
+        onHandByItem.set(row.item_code, (onHandByItem.get(row.item_code) || 0) + row.quantity_on_hand);
+      });
+
+    return items.map((item) => ({
+      ...item,
+      on_hand: onHandByItem.get(item.item_code) || 0,
+    }));
+  }, [items, warehouseStock, selectedLocationId]);
+
+  const computed = useMemo(() => locationScopedItems.map(compute), [locationScopedItems]);
 
   const filtered = useMemo(() => {
     return computed.filter((r) => {
@@ -1563,6 +1618,7 @@ const syncAllocatedFromActiveJobs = async () => {
     deficit: computed.filter((c) => c.suggestion === "Deficit").length,
     below: computed.filter((c) => c.suggestion === "Below Reorder").length,
     flagged: computed.filter((c) => c.flags.length > 0).length,
+    totalValue: computed.reduce((sum, c) => sum + c.on_hand * Number(c.unit_cost ?? 0), 0),
   }), [computed]);
 
   const persistField = async (id: string, dbField: string, value: number | null) => {
@@ -1946,6 +2002,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 };
 
  const openItemDetails = (row: ComputedRow) => {
+  setSelectedItemRow(row);
   setSelectedItem({
     // Basic
     code: row.item_code,
@@ -1975,17 +2032,6 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
   });
   setViewDetailsOpen(true);
 };
-
-  const deleteItem = async (id: string) => {
-    if (!confirm("Delete this item?")) return;
-    try {
-      await axios.delete(`/api/inventory-stock/${id}`);
-      toast.success("Deleted");
-      fetchData();
-    } catch (error: any) {
-      toast.error(error?.response?.data?.message || "Delete failed");
-    }
-  };
 
   const bulkDelete = async () => {
     if (selected.size === 0) return;
@@ -2100,6 +2146,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     return Array.from(set);
   }, [items]);
 
+  const selectedLocationName =
+    selectedLocationId === "all" ? null : locations.find((l) => l.id === selectedLocationId)?.location_name;
+
   const renderTable = (rows: ComputedRow[]) => (
     <div className="overflow-auto rounded-lg border bg-card">
       <Table>
@@ -2114,7 +2163,12 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             <TableHead>Item Code</TableHead>
             <TableHead>Name</TableHead>
             <TableHead>Type</TableHead>
-            <TableHead className="text-right">On Hand<HeaderInfo text={COLUMN_INFO["On Hand"]} /></TableHead>
+            <TableHead className="text-right">Average Cost<HeaderInfo text={COLUMN_INFO["Average Cost"]} /></TableHead>
+            <TableHead className="text-right">Value in Stock<HeaderInfo text={COLUMN_INFO["Value in Stock"]} /></TableHead>
+            <TableHead className="text-right">
+              On Hand{selectedLocationName ? ` (${selectedLocationName})` : ""}
+              <HeaderInfo text={COLUMN_INFO["On Hand"]} />
+            </TableHead>
             <TableHead className="text-right">Allocated<HeaderInfo text={COLUMN_INFO["Allocated"]} /></TableHead>
             <TableHead className="text-right">Available<HeaderInfo text={COLUMN_INFO["Available"]} /></TableHead>
             <TableHead className="text-right">BOM Req<HeaderInfo text={COLUMN_INFO["BOM Req"]} /></TableHead>
@@ -2123,15 +2177,12 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             <TableHead className="text-right">Safety<HeaderInfo text={COLUMN_INFO["Safety"]} /></TableHead>
             <TableHead className="text-right">Reorder Pt<HeaderInfo text={COLUMN_INFO["Reorder Pt"]} /></TableHead>
             <TableHead className="text-right">Net Req<HeaderInfo text={COLUMN_INFO["Net Req"]} /></TableHead>
-            <TableHead>Suggestion<HeaderInfo text={COLUMN_INFO["Suggestion"]} /></TableHead>
-            <TableHead>Flags<HeaderInfo text={COLUMN_INFO["Flags"]} /></TableHead>
-            <TableHead className="text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={16} className="h-24 text-center text-muted-foreground">
+              <TableCell colSpan={15} className="h-24 text-center text-muted-foreground">
                 {loading ? "Loading..." : "No items"}
               </TableCell>
             </TableRow>
@@ -2148,9 +2199,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
                     }}
                   />
                 </TableCell>
-               <TableCell className="font-medium text-muted-foreground">
+               <TableCell className="font-medium">
   <button
-    className="select-none opacity-80 hover:underline hover:text-primary"
+    className="select-none cursor-pointer text-sky-600 hover:underline hover:text-sky-700"
     onClick={() => openItemDetails(r)}
   >
     {r.item_code}
@@ -2158,6 +2209,12 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
 </TableCell>
                 <TableCell>{r.item_name}</TableCell>
                 <TableCell><Badge variant="outline">{r.item_type ?? "N/A"}</Badge></TableCell>
+                <TableCell className="text-right">
+                  {r.unit_cost != null ? `₹${Number(r.unit_cost).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                </TableCell>
+                <TableCell className="text-right font-medium">
+                  ₹{(r.on_hand * Number(r.unit_cost ?? 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </TableCell>
                <TableCell className="text-right">
   {r.on_hand}
 </TableCell>
@@ -2181,31 +2238,6 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
                 <TableCell className={`text-right font-semibold ${r.net_requirement > 0 ? "text-amber-600" : ""}`}>
                   {r.net_requirement}
                 </TableCell>
-                <TableCell><SuggestionBadge s={r.suggestion} /></TableCell>
-                <TableCell>
-                  {r.flags.length === 0 ? (
-                    <span className="text-xs text-muted-foreground">—</span>
-                  ) : (
-                    <div className="flex flex-wrap gap-1">
-                      {r.flags.map((f) => (
-                        <Badge key={f} variant="secondary" className="text-[10px]">{f}</Badge>
-                      ))}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell className="text-right">
-                  <div className="flex justify-end gap-1">
-                   <Button size="icon" variant="ghost" onClick={() => openItemDetails(r)} title="View details">
-      <Eye className="h-4 w-4" />
-    </Button>
-                    <Button size="icon" variant="ghost" onClick={() => openEdit(r)} title="Edit">
-                      <Edit className="h-4 w-4" />
-                    </Button>
-                    <Button size="icon" variant="ghost" onClick={() => deleteItem(r.id)} title="Delete">
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                    </Button>
-                  </div>
-                </TableCell>
               </TableRow>
             ))
           )}
@@ -2214,22 +2246,27 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     </div>
   );
 
-  const deficitRows = computed.filter((c) => c.suggestion === "Deficit");
-  const belowRows = computed.filter((c) => c.suggestion === "Below Reorder");
-  const alertRows = computed.filter(
-    (c) => c.suggestion !== "Sufficient" || c.net_requirement > 0 || c.flags.length > 0
-  );
-
   return (
     <div className="space-y-4">
       {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
         <Card>
           <CardContent className="p-4 flex items-center gap-3">
             <Package className="h-8 w-8 text-primary" />
             <div>
               <div className="text-2xl font-bold">{stats.total}</div>
               <div className="text-xs text-muted-foreground">Total Items</div>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4 flex items-center gap-3">
+            <Wallet className="h-8 w-8 text-success" />
+            <div>
+              <div className="text-2xl font-bold">
+                ₹{stats.totalValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              </div>
+              <div className="text-xs text-muted-foreground">Value in Stock</div>
             </div>
           </CardContent>
         </Card>
@@ -2273,6 +2310,22 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
             className="pl-9"
           />
         </div>
+        <Select
+          value={selectedLocationId}
+          onValueChange={(v) => (v === "__manage__" ? navigate("/inventory-location") : setSelectedLocationId(v))}
+        >
+          <SelectTrigger className="w-[180px]">
+            <MapPin className="h-3.5 w-3.5 mr-1.5 shrink-0 text-muted-foreground" />
+            <SelectValue placeholder="All locations" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All locations</SelectItem>
+            {locations.map((loc) => (
+              <SelectItem key={loc.id} value={loc.id}>{loc.location_name}</SelectItem>
+            ))}
+            <SelectItem value="__manage__" className="text-primary">Manage locations</SelectItem>
+          </SelectContent>
+        </Select>
         <Select value={typeFilter} onValueChange={setTypeFilter}>
           <SelectTrigger className="w-[160px]"><SelectValue placeholder="Type" /></SelectTrigger>
           <SelectContent>
@@ -2308,49 +2361,7 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
         </Button>
       </div>
 
-      {/* Tabs */}
-      <Tabs defaultValue="inventory">
-        <TabsList>
-          <TabsTrigger value="inventory">Inventory</TabsTrigger>
-          <TabsTrigger value="mrp">MRP Analysis</TabsTrigger>
-          <TabsTrigger value="alerts">
-            Reorder Alerts
-            {alertRows.length > 0 && (
-              <Badge variant="destructive" className="ml-2 h-5">{alertRows.length}</Badge>
-            )}
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="inventory" className="mt-4">
-          {renderTable(filtered)}
-        </TabsContent>
-
-        <TabsContent value="mrp" className="mt-4 space-y-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Calculator className="h-4 w-4" /> Calculation Reference
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="text-sm space-y-1 font-mono bg-muted/30 rounded">
-              <div>• Available = On Hand − Allocated</div>
-              <div>• Net Req = MAX(0, BOM Req + Safety − (On Hand + Open PO + Expected from Jobs))</div>
-              <div>• Priority: Deficit → Below Reorder → Sufficient</div>
-            </CardContent>
-          </Card>
-          <h3 className="font-semibold text-destructive">Deficit Items ({deficitRows.length})</h3>
-          {renderTable(deficitRows)}
-          <h3 className="font-semibold text-amber-600 mt-4">Below Reorder ({belowRows.length})</h3>
-          {renderTable(belowRows)}
-        </TabsContent>
-
-        <TabsContent value="alerts" className="mt-4">
-          <p className="text-sm text-muted-foreground mb-2">
-            Consolidated list of items needing attention (deficit, below reorder, net requirement, or flagged).
-          </p>
-          {renderTable(alertRows)}
-        </TabsContent>
-      </Tabs>
+      {renderTable(filtered)}
 
       {/* ── THE NEW DIALOG (replaces old one) ── */}
       <AddItemDialog
@@ -2393,12 +2404,28 @@ saving={saving}
       <Dialog open={viewDetailsOpen} onOpenChange={setViewDetailsOpen}>
   <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
     <DialogHeader>
-      <DialogTitle>
-        Item Details - {selectedItem?.code}
-      </DialogTitle>
-      <DialogDescription>
-        {selectedItem?.name}
-      </DialogDescription>
+      <div className="flex items-start justify-between gap-4 pr-8">
+        <div>
+          <DialogTitle>
+            Item Details - {selectedItem?.code}
+          </DialogTitle>
+          <DialogDescription>
+            {selectedItem?.name}
+          </DialogDescription>
+        </div>
+        {selectedItemRow && (
+          <Button
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              setViewDetailsOpen(false);
+              openEdit(selectedItemRow);
+            }}
+          >
+            <Edit className="h-4 w-4 mr-2" /> Edit Item
+          </Button>
+        )}
+      </div>
     </DialogHeader>
 
     {selectedItem && (

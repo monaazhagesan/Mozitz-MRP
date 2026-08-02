@@ -2,9 +2,17 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Mail, Phone, Download, Upload, Edit, Trash2, Eye } from "lucide-react";
+import {
+  Search, Plus, Mail, Phone, Download, Upload, Edit, Trash2, Eye,
+  Building2, Users, Star, IndianRupee, MapPin, Globe2,
+} from "lucide-react";
 import axios from "axios";
 import { Money } from "@/components/Money";
+import StatCard from "@/components/StatCard";
+import { Checkbox } from "@/components/ui/checkbox";
+import { CountryCombobox } from "@/components/vendor/CountryCombobox";
+import { PhoneField } from "@/components/vendor/PhoneField";
+import { findCountryByName, validatePhoneDigits } from "@/lib/countries";
 import {
   Dialog,
   DialogContent,
@@ -92,6 +100,7 @@ const Vendors = () => {
     vendor_name: "",
     email: "",
     phone: "",
+    phoneCode: "+91",
     country: "",
     currency: "",
     rating: "Standard",
@@ -102,6 +111,7 @@ const Vendors = () => {
     taxDetails: "",
     billingAddress: "",
     shippingAddress: "",
+    shippingSameAsBilling: true,
     bankName: "",
     bankAccountNumber: "",
     bankIfscCode: "",
@@ -179,12 +189,13 @@ const Vendors = () => {
       if (!(newVendor.email ?? "").trim()) missingFields.push("Email");
       if (!(newVendor.phone ?? "").trim()) missingFields.push("Mobile");
       if (!(newVendor.country ?? "").trim()) missingFields.push("Country");
+      if (!(newVendor.billingAddress ?? "").trim()) missingFields.push("Billing Address");
 
-      const phoneRegex = /^\d{10}$/;
-      if (newVendor.phone && !phoneRegex.test(newVendor.phone)) {
+      const phoneError = validatePhoneDigits(newVendor.country, newVendor.phone);
+      if (phoneError) {
         toast({
           title: "Invalid Phone Number",
-          description: "Phone number must be exactly 10 digits",
+          description: phoneError,
           variant: "destructive",
         });
         return;
@@ -252,11 +263,14 @@ const Vendors = () => {
         return;
       }
 
-      // Phone duplicate check
+      // Phone duplicate check — compared with country code included, since
+      // that's how the number is stored (two vendors can share a local
+      // number in different countries).
+      const composedPhone = `${newVendor.phoneCode} ${newVendor.phone}`.trim();
       if (
         newVendor.phone?.trim() &&
         vendorsData.some(
-          (vendor) => vendor.phone?.trim() === newVendor.phone.trim()
+          (vendor) => vendor.phone?.trim() === composedPhone
         )
       ) {
         toast({
@@ -298,7 +312,7 @@ const Vendors = () => {
       formData.append('vendor_name', newVendor.vendor_name);
       formData.append('contact_person', newVendor.contact);
       formData.append('email', newVendor.email);
-      formData.append('phone', newVendor.phone);
+      formData.append('phone', composedPhone);
       formData.append('country', newVendor.country);
       formData.append('currency', newVendor.currency);
       formData.append('status', newVendor.status);
@@ -379,12 +393,26 @@ const Vendors = () => {
 
   const handleEditVendor = (vendor: Vendor) => {
     setSelectedVendor(vendor);
+
+    // Stored phone is "+code digits" (see composedPhone above) — split it
+    // back apart for the code dropdown + number input. Older rows saved
+    // before this feature just have raw digits with no code, so fall back
+    // to the vendor's country dial code (or +91) in that case.
+    const rawPhone = (vendor.phone || "").trim();
+    const phoneMatch = rawPhone.match(/^(\+\d{1,4})\s*(.*)$/);
+    const phoneCode = phoneMatch ? phoneMatch[1] : (findCountryByName(vendor.country || "")?.dial || "+91");
+    const phoneDigits = (phoneMatch ? phoneMatch[2] : rawPhone).replace(/\D/g, "");
+
+    const billing = vendor.billing_address || "";
+    const shipping = vendor.shipping_address || "";
+
     setEditVendor({
       name: vendor.company || "",
       vendor_name: vendor.vendor_name || "",
       contact: vendor.contact_person || "",
       email: vendor.email || "",
-      phone: vendor.phone || "",
+      phone: phoneDigits,
+      phoneCode,
       country: vendor.country || "",
       currency: vendor.currency || "",
       rating: vendor.rating || "Standard",
@@ -393,8 +421,9 @@ const Vendors = () => {
       incorporationDetails: vendor.incorporation_details || "",
       gstNumber: vendor.gst_number || "",
       taxDetails: vendor.other_tax_details || "",
-      billingAddress: vendor.billing_address || "",
-      shippingAddress: vendor.shipping_address || "",
+      billingAddress: billing,
+      shippingAddress: shipping,
+      shippingSameAsBilling: !!billing && billing === shipping,
       bankName: vendor.bank_name || "",
       bankAccountNumber: vendor.account_number || "",
       bankIfscCode: vendor.ifsc_code || "",
@@ -423,6 +452,7 @@ const Vendors = () => {
     if (!(vendorData.email?.trim())) missingFields.push("Email");
     if (!(vendorData.phone?.trim())) missingFields.push("Mobile");
     if (!(vendorData.country ?? "").trim()) missingFields.push("Country");
+    if (!(vendorData.billingAddress ?? "").trim()) missingFields.push("Billing Address");
 
     if (missingFields.length > 0) {
       toast({
@@ -434,15 +464,16 @@ const Vendors = () => {
     }
 
     // Phone validation
-    const phoneRegex = /^\d{10}$/;
-    if (vendorData.phone && !phoneRegex.test(vendorData.phone)) {
+    const phoneError = validatePhoneDigits(vendorData.country, vendorData.phone);
+    if (phoneError) {
       toast({
         title: "Invalid Phone Number",
-        description: "Phone number must be exactly 10 digits",
+        description: phoneError,
         variant: "destructive",
       });
       return;
     }
+    const composedEditPhone = `${vendorData.phoneCode} ${vendorData.phone}`.trim();
 
     // GST validation (optional)
     if (vendorData.gstNumber?.trim()) {
@@ -482,7 +513,7 @@ const Vendors = () => {
     }
 
     const phoneExists = vendorsData.some(
-      (v) => v.id !== selectedVendor.id && v.phone?.trim() === vendorData.phone?.trim()
+      (v) => v.id !== selectedVendor.id && v.phone?.trim() === composedEditPhone
     );
     if (phoneExists) {
       toast({
@@ -513,7 +544,7 @@ const Vendors = () => {
         vendor_name: vendorData.vendor_name,
         contact_person: vendorData.contact,
         email: vendorData.email,
-        phone: vendorData.phone,
+        phone: composedEditPhone,
         country: vendorData.country || null,
         currency: vendorData.currency || null,
         status: vendorData.status,
@@ -593,6 +624,21 @@ const Vendors = () => {
     );
   });
 
+  const vendorStats = {
+    total: vendorsData.length,
+    active: vendorsData.filter((v) => (v.status || "Active") === "Active").length,
+    premium: vendorsData.filter((v) => v.rating === "Premium").length,
+    totalPurchases: vendorsData.reduce((sum, v) => sum + Number(v.total_purchases || 0), 0),
+  };
+
+  const vendorInitials = (vendor: Vendor) =>
+    (vendor.vendor_name || vendor.company || "?")
+      .split(" ")
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join("");
+
   const handleExport = () => {
     const csvContent = [
       ["Vendor ID", "Vendor", "Contact Person", "Email", "Phone", "Total Orders", "Rating", "Status", "Vendor name"],
@@ -655,7 +701,7 @@ const Vendors = () => {
             </p>
           </div>
           <div className="flex gap-2">
-            <Button variant="outline" onClick={handleExport}>
+            <Button variant="outline" onClick={handleExport} className="shadow-sm">
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
@@ -749,35 +795,22 @@ const Vendors = () => {
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="phone">Phone *</Label>
-                        <Input
-                          id="phone"
-                          value={newVendor.phone}
-                          onChange={(e) => setNewVendor({ ...newVendor, phone: e.target.value })}
-                          placeholder="Enter phone number"
+                        <Label htmlFor="country">Country *</Label>
+                        <CountryCombobox
+                          value={newVendor.country}
+                          onChange={(country, dial) =>
+                            setNewVendor({ ...newVendor, country, ...(dial ? { phoneCode: dial } : {}) })
+                          }
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="country">Country *</Label>
-                        <Input
-                          id="country"
-                          value={newVendor.country}
-                          onChange={(e) => setNewVendor({ ...newVendor, country: e.target.value })}
-                          placeholder="Enter country name"
-                          list="countries-list"
+                        <Label htmlFor="phone">Phone *</Label>
+                        <PhoneField
+                          dial={newVendor.phoneCode}
+                          onDialChange={(phoneCode) => setNewVendor({ ...newVendor, phoneCode })}
+                          number={newVendor.phone}
+                          onNumberChange={(phone) => setNewVendor({ ...newVendor, phone })}
                         />
-                        <datalist id="countries-list">
-                          <option value="India" />
-                          <option value="United States" />
-                          <option value="United Kingdom" />
-                          <option value="Canada" />
-                          <option value="Australia" />
-                          <option value="Germany" />
-                          <option value="France" />
-                          <option value="China" />
-                          <option value="Japan" />
-                          <option value="Singapore" />
-                        </datalist>
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor="currency">Currency </Label>
@@ -890,11 +923,18 @@ const Vendors = () => {
                       <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Addresses</h3>
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
-                          <Label htmlFor="billingAddress">Billing Address</Label>
+                          <Label htmlFor="billingAddress">Billing Address *</Label>
                           <Textarea
                             id="billingAddress"
                             value={newVendor.billingAddress}
-                            onChange={(e) => setNewVendor({ ...newVendor, billingAddress: e.target.value })}
+                            onChange={(e) => {
+                              const billingAddress = e.target.value;
+                              setNewVendor((v) => ({
+                                ...v,
+                                billingAddress,
+                                shippingAddress: v.shippingSameAsBilling ? billingAddress : v.shippingAddress,
+                              }));
+                            }}
                             placeholder="Enter complete billing address"
                             rows={3}
                           />
@@ -907,8 +947,26 @@ const Vendors = () => {
                             onChange={(e) => setNewVendor({ ...newVendor, shippingAddress: e.target.value })}
                             placeholder="Enter complete shipping address"
                             rows={3}
+                            disabled={newVendor.shippingSameAsBilling}
+                            className={newVendor.shippingSameAsBilling ? "bg-muted/50 text-muted-foreground" : ""}
                           />
                         </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          id="shipSameAsBilling"
+                          checked={newVendor.shippingSameAsBilling}
+                          onCheckedChange={(checked) =>
+                            setNewVendor((v) => ({
+                              ...v,
+                              shippingSameAsBilling: !!checked,
+                              shippingAddress: checked ? v.billingAddress : v.shippingAddress,
+                            }))
+                          }
+                        />
+                        <Label htmlFor="shipSameAsBilling" className="text-sm font-normal cursor-pointer">
+                          Shipping Address is same as Billing Address
+                        </Label>
                       </div>
                     </div>
 
@@ -1050,72 +1108,120 @@ const Vendors = () => {
           </div>
         </div>
 
+        {/* Stats */}
+        <div className="grid gap-4 md:grid-cols-4">
+          <StatCard title="Total Vendors" value={vendorStats.total} icon={Building2} />
+          <StatCard title="Active Vendors" value={vendorStats.active} icon={Users} variant="success" />
+          <StatCard title="Premium Vendors" value={vendorStats.premium} icon={Star} variant="accent" />
+          <StatCard title="Total Purchases" value={`₹${vendorStats.totalPurchases.toLocaleString("en-IN")}`} icon={IndianRupee} variant="warning" />
+        </div>
+
         {/* Search */}
-        <Card>
+        <Card className="shadow-sm">
           <CardContent className="pt-6">
-            <div className="flex gap-4">
+            <div className="flex gap-3">
               <div className="flex-1 relative">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
-                  placeholder="Search by vendor name, contact, or email..."
-                  className="pl-10"
+                  placeholder="Search by vendor name, contact, email, phone, or vendor ID..."
+                  className="pl-10 h-10"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                 />
               </div>
-              <Button variant="outline" onClick={() => setSearchTerm("")}>
+              <Button variant="outline" onClick={() => setSearchTerm("")} disabled={!searchTerm}>
                 Clear
               </Button>
             </div>
+            {searchTerm && (
+              <p className="text-xs text-muted-foreground mt-2">
+                {filteredVendors.length} of {vendorsData.length} vendors match "{searchTerm}"
+              </p>
+            )}
           </CardContent>
         </Card>
 
         {/* Vendors Table */}
-        <Card>
-          <CardHeader>
+        <Card className="shadow-sm overflow-hidden">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
             <CardTitle>All Vendors</CardTitle>
+            <Badge variant="secondary" className="font-normal">
+              {filteredVendors.length} vendor{filteredVendors.length === 1 ? "" : "s"}
+            </Badge>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-0">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>Vendor ID</TableHead>
-                  <TableHead>Vendor</TableHead>
-                  <TableHead>Contact Person</TableHead>
-                  <TableHead>Email</TableHead>
-                  <TableHead>Phone</TableHead>
-                  <TableHead>Total Orders</TableHead>
-                  <TableHead>Rating</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Actions</TableHead>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Vendor ID</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Vendor</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Contact Person</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Email</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Phone</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Country</TableHead>
+                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Orders</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Rating</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Status</TableHead>
+                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredVendors.map((vendor) => (
-                  <TableRow key={vendor.id}>
-                    <TableCell className="font-medium">{vendor.vendor_id}</TableCell>
-                    <TableCell className="font-semibold">{vendor.vendor_name}</TableCell>
-                    <TableCell>{vendor.contact_person}</TableCell>
+                {filteredVendors.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={10} className="text-center text-sm text-muted-foreground py-10">
+                      {searchTerm ? "No vendors match your search." : "No vendors yet. Click Add Vendor to create one."}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredVendors.map((vendor) => (
+                  <TableRow key={vendor.id} className="hover:bg-muted/40 transition-colors">
+                    <TableCell className="font-mono text-xs text-muted-foreground">{vendor.vendor_id}</TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Mail className="h-4 w-4 text-muted-foreground" />
-                        {vendor.email}
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-xs font-semibold shrink-0">
+                          {vendorInitials(vendor)}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold truncate">{vendor.vendor_name}</p>
+                          {vendor.company && vendor.company !== vendor.vendor_name && (
+                            <p className="text-xs text-muted-foreground truncate">{vendor.company}</p>
+                          )}
+                        </div>
                       </div>
                     </TableCell>
+                    <TableCell className="text-muted-foreground">{vendor.contact_person || "—"}</TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-2">
-                        <Phone className="h-4 w-4 text-muted-foreground" />
-                        {vendor.phone}
-                      </div>
+                      {vendor.email ? (
+                        <div className="flex items-center gap-1.5 text-muted-foreground">
+                          <Mail className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{vendor.email}</span>
+                        </div>
+                      ) : "—"}
                     </TableCell>
-                    <TableCell>{vendor.orders_count || 0}</TableCell>
+                    <TableCell>
+                      {vendor.phone ? (
+                        <div className="flex items-center gap-1.5 text-muted-foreground">
+                          <Phone className="h-3.5 w-3.5 shrink-0" />
+                          <span className="whitespace-nowrap">{vendor.phone}</span>
+                        </div>
+                      ) : "—"}
+                    </TableCell>
+                    <TableCell>
+                      {vendor.country ? (
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <Globe2 className="h-3.5 w-3.5 shrink-0" />
+                          {vendor.country}
+                        </span>
+                      ) : "—"}
+                    </TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">{vendor.orders_count || 0}</TableCell>
                     <TableCell>{getRatingBadge(vendor.rating || 'Standard')}</TableCell>
                     <TableCell>{getStatusBadge(vendor.status || 'Active')}</TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center justify-end gap-1">
                         <Dialog>
                           <DialogTrigger asChild>
-                            <Button variant="ghost" size="sm"><Eye className="h-4 w-4" /></Button>
+                            <Button variant="ghost" size="sm" className="hover:bg-blue-50 hover:text-blue-600" title="View"><Eye className="h-4 w-4" /></Button>
                           </DialogTrigger>
                           <DialogContent className="max-w-4xl w-[95vw] max-h-[90vh] overflow-auto">
                             <DialogHeader>
@@ -1188,12 +1294,14 @@ const Vendors = () => {
                             </div>
                           </DialogContent>
                         </Dialog>
-                        <Button variant="ghost" size="sm" onClick={() => handleEditVendor(vendor)}>
+                        <Button variant="ghost" size="sm" className="hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => handleEditVendor(vendor)}>
                           <Edit className="h-4 w-4" />
                         </Button>
                         <Button
                           variant="ghost"
                           size="sm"
+                          className="hover:bg-red-50"
+                          title="Delete"
                           onClick={() => {
                             setSelectedVendor(vendor);
                             setIsDeleteDialogOpen(true);
@@ -1204,7 +1312,8 @@ const Vendors = () => {
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  ))
+                )}
               </TableBody>
             </Table>
           </CardContent>
@@ -1282,19 +1391,21 @@ const Vendors = () => {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label>Phone *</Label>
-                    <Input
-                      value={editVendor.phone}
-                      onChange={(e) => setEditVendor({ ...editVendor, phone: e.target.value })}
-                      placeholder="Enter phone number"
+                    <Label>Country *</Label>
+                    <CountryCombobox
+                      value={editVendor.country}
+                      onChange={(country, dial) =>
+                        setEditVendor({ ...editVendor, country, ...(dial ? { phoneCode: dial } : {}) })
+                      }
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label>Country</Label>
-                    <Input
-                      value={editVendor.country}
-                      onChange={(e) => setEditVendor({ ...editVendor, country: e.target.value })}
-                      placeholder="Enter country"
+                    <Label>Phone *</Label>
+                    <PhoneField
+                      dial={editVendor.phoneCode}
+                      onDialChange={(phoneCode) => setEditVendor({ ...editVendor, phoneCode })}
+                      number={editVendor.phone}
+                      onNumberChange={(phone) => setEditVendor({ ...editVendor, phone })}
                     />
                   </div>
                   <div className="space-y-2">
@@ -1388,10 +1499,17 @@ const Vendors = () => {
                   <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Addresses</h3>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label>Billing Address</Label>
+                      <Label>Billing Address *</Label>
                       <Textarea
                         value={editVendor.billingAddress}
-                        onChange={(e) => setEditVendor({ ...editVendor, billingAddress: e.target.value })}
+                        onChange={(e) => {
+                          const billingAddress = e.target.value;
+                          setEditVendor((v) => ({
+                            ...v,
+                            billingAddress,
+                            shippingAddress: v.shippingSameAsBilling ? billingAddress : v.shippingAddress,
+                          }));
+                        }}
                         placeholder="Enter billing address"
                         rows={3}
                       />
@@ -1403,8 +1521,26 @@ const Vendors = () => {
                         onChange={(e) => setEditVendor({ ...editVendor, shippingAddress: e.target.value })}
                         placeholder="Enter shipping address"
                         rows={3}
+                        disabled={editVendor.shippingSameAsBilling}
+                        className={editVendor.shippingSameAsBilling ? "bg-muted/50 text-muted-foreground" : ""}
                       />
                     </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="editShipSameAsBilling"
+                      checked={editVendor.shippingSameAsBilling}
+                      onCheckedChange={(checked) =>
+                        setEditVendor((v) => ({
+                          ...v,
+                          shippingSameAsBilling: !!checked,
+                          shippingAddress: checked ? v.billingAddress : v.shippingAddress,
+                        }))
+                      }
+                    />
+                    <Label htmlFor="editShipSameAsBilling" className="text-sm font-normal cursor-pointer">
+                      Shipping Address is same as Billing Address
+                    </Label>
                   </div>
                 </div>
 

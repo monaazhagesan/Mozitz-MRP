@@ -7,12 +7,33 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import axios from "axios";
-import { Play, FileText, ShoppingCart, AlertTriangle, CheckCircle, Zap, Loader2, TrendingUp, Clock, Layers, Calendar, Hammer, AlertCircle } from "lucide-react";
+import { Play, FileText, ShoppingCart, AlertTriangle, CheckCircle, Zap, Loader2, TrendingUp, Clock, Layers, Calendar, Hammer, AlertCircle, ExternalLink } from "lucide-react";
 import { format, addDays } from "date-fns";
 import { useNavigate } from "react-router-dom";
 import ForecastingTab from "@/components/mrp/ForecastingTab";
+import { explodeBomWithSubAssemblies } from "@/lib/bomExplosion";
+import { cn } from "@/lib/utils";
+
+interface AllocationDetail {
+  source: "order" | "job";
+  reference: string; // order_no or job_number
+  linkedTo: string; // customer name, or the assembly the job is building
+  status: string;
+  qty: number;
+}
+
+interface OpenPoDetail {
+  po_number: string;
+  vendor: string;
+  status: string;
+  expected_date: string | null;
+  ordered: number;
+  received: number;
+  pending: number;
+}
 
 interface MRPItem {
   id: string;
@@ -33,6 +54,8 @@ interface MRPItem {
   order_suggestion: { quantity: number; expected_arrival: Date | null } | null;
   flags: string[];
   default_supplier: string | null;
+  allocation_details: AllocationDetail[];
+  open_po_details: OpenPoDetail[];
 }
 
 interface InventoryItem {
@@ -44,6 +67,7 @@ interface InventoryItem {
   allocated_quantity: number | null;
   committed_quantity: number | null;
   available_quantity: number | null;
+  expected_from_jobs: number | null;
   reorder_point: number | null;
   safety_stock?: number | null;
   lead_time_days?: number | null;
@@ -53,17 +77,19 @@ interface InventoryItem {
 interface Job {
   id: string;
   job_number: string;
-  item_code: string;
-  quantity: number;
+  assembly: string;
+  product_name: string | null;
+  start: number;
   status: string;
-  bom?: BOMComponent[];
 }
 
-interface BOMComponent {
-  component: string;
-  quantity: number;
-  description: string;
-}
+// Manufacturing Component (MC) is a manufactured type same as Product — both
+// carry Sales Order demand and get exploded through their own BOM, same
+// convention used across the rest of the app (Orders.tsx, JobCardDialog).
+const isManufacturedType = (type: string | null | undefined) => {
+  const normalized = (type || "").trim().toLowerCase();
+  return normalized === "product" || normalized.includes("manufacturing component");
+};
 
 
 export default function MRPRun() {
@@ -72,6 +98,8 @@ export default function MRPRun() {
   const [running, setRunning] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
+  const [availabilityDialogItem, setAvailabilityDialogItem] = useState<MRPItem | null>(null);
+  const [openPoDialogItem, setOpenPoDialogItem] = useState<MRPItem | null>(null);
   const [lastRunTime, setLastRunTime] = useState<Date | null>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -96,6 +124,7 @@ export default function MRPRun() {
           allocated_quantity: Number(r.allocatedQuantity ?? r.allocated_quantity ?? 0),
           committed_quantity: Number(r.committedQuantity ?? r.committed_quantity ?? 0),
           available_quantity: Number(r.availableQuantity ?? r.available_quantity ?? 0),
+          expected_from_jobs: Number(r.expected_from_jobs ?? 0),
           reorder_point: r.reorderPoint ?? r.reorder_point ?? null,
           safety_stock: r.safety_stock ?? r.safetyStock ?? null,
           lead_time_days: r.lead_time_days ?? r.leadTimeDays ?? null,
@@ -111,83 +140,90 @@ export default function MRPRun() {
         return;
       }
 
-      // 2. Get open/planned jobs from localStorage (where jobs are stored)
-      const savedJobs = localStorage.getItem("jobs");
-      const jobs: Job[] = savedJobs ? JSON.parse(savedJobs) : [];
-      
-      // Filter for open/in-progress jobs (not completed)
-      const openJobs = jobs.filter((job: Job) => 
-        job.status && !["Completed", "Cancelled", "Complete"].includes(job.status)
-      );
+      const onHandByItem = new Map<string, number>();
+      const expectedFromJobsByItem = new Map<string, number>();
+      inventory.forEach((item) => {
+        onHandByItem.set(item.item_code, item.quantity_on_hand || 0);
+        expectedFromJobsByItem.set(item.item_code, item.expected_from_jobs || 0);
+      });
 
-      // 3. Get BOM components for all products in open jobs
-      const jobItemCodes = [...new Set(openJobs.map((job: Job) => job.item_code))];
-      
-      let bomComponentsMap = new Map<string, { component: string; quantity: number }[]>();
+      // 2. Open (non-terminal) Jobs — from the API, not localStorage, so this
+      // reflects real production state instead of a stale local cache.
+      const jobsRes = await axios.get("/api/jobs");
+      const allJobs: Job[] = (jobsRes.data?.data ?? jobsRes.data ?? []).map((j: any) => ({
+        id: j.id,
+        job_number: j.job_number,
+        assembly: j.assembly,
+        product_name: j.product_name ?? null,
+        start: Number(j.start || 0),
+        status: j.status,
+      }));
+      const TERMINAL_JOB_STATUSES = ["Completed", "Closed", "Cancelled", "Ready for Dispatch"];
+      const openJobs = allJobs.filter((job) => !TERMINAL_JOB_STATUSES.includes(job.status));
+      const jobByNumber = new Map(allJobs.map((j) => [j.job_number, j]));
 
-      for (const code of jobItemCodes) {
+      // 3. Open Sales Orders' manufactured (Product / MC) line items — this is
+      // the actual demand driving what needs to be built and, from there,
+      // exploded into Manufacturing Component / Raw Material requirements.
+      // "Allocated" for a manufactured item is this confirmed order demand,
+      // not job-component reservations (a Product isn't a job's component,
+      // it's the job's output).
+      const ordersRes = await axios.get("/api/orders");
+      const allOrders = ordersRes.data?.data ?? ordersRes.data ?? [];
+      const openOrders = allOrders.filter((o: any) => o.status !== "Cancelled");
+
+      const orderDemandByItem = new Map<string, { qty: number; lines: AllocationDetail[] }>();
+      openOrders.forEach((order: any) => {
+        (Array.isArray(order.items) ? order.items : [])
+          .filter((line: any) => isManufacturedType(line.item_type))
+          .forEach((line: any) => {
+            const qty = Number(line.quantity || 0);
+            if (!line.item_code || qty <= 0) return;
+            const entry = orderDemandByItem.get(line.item_code) || { qty: 0, lines: [] };
+            entry.qty += qty;
+            entry.lines.push({
+              source: "order",
+              reference: order.order_no,
+              linkedTo: order.customer || "-",
+              status: order.status,
+              qty,
+            });
+            orderDemandByItem.set(line.item_code, entry);
+          });
+      });
+
+      // 4. Explode every manufactured item's still-outstanding order demand
+      // (net of on-hand + what's already being built) down through its own
+      // BOM — Product -> MC -> Raw Material/Consumable, however many levels
+      // deep — accumulating the real gross requirement for every component
+      // that appears anywhere in that tree, not just the direct one level.
+      const explodedReqByComponent = new Map<string, number>();
+      for (const [itemCode, demand] of orderDemandByItem.entries()) {
+        const onHand = onHandByItem.get(itemCode) || 0;
+        const expectedFromJobs = expectedFromJobsByItem.get(itemCode) || 0;
+        const shortage = Math.max(0, demand.qty - onHand - expectedFromJobs);
+        if (shortage <= 0) continue;
+
         try {
-          const headerRes = await axios.get("/api/bom-headers/by-item-code", {
-            params: { item_code: code },
-            validateStatus: () => true,
+          const exploded = await explodeBomWithSubAssemblies(itemCode);
+          exploded.forEach((row) => {
+            const required = row.quantityPerUnit * shortage;
+            explodedReqByComponent.set(
+              row.component,
+              (explodedReqByComponent.get(row.component) || 0) + required
+            );
           });
-          const headers = headerRes.data?.data || [];
-          if (headers.length === 0) continue;
-
-          const activeHeader =
-            headers.find((h: any) => (h.status || "").toLowerCase() === "active") || headers[0];
-
-          const compRes = await axios.get("/api/bom-components", {
-            params: { bom_id: activeHeader.id },
-            validateStatus: () => true,
-          });
-          const comps = compRes.data || [];
-
-          bomComponentsMap.set(
-            code,
-            comps.map((c: any) => ({ component: c.component, quantity: Number(c.quantity ?? 0) }))
-          );
         } catch {
-          // Skip items with no resolvable BOM
+          // No resolvable BOM for this item — nothing further to explode.
         }
       }
 
-      // 4. Calculate BOM explosion - aggregate component requirements from open jobs
-      // BOM Req = shortage (Required Qty - On Hand), only if there's a shortage
-      const componentRequirements = new Map<string, number>();
-      
-      // First, get inventory stock levels for calculating shortage
-      const inventoryStockMap = new Map<string, number>();
-      inventory.forEach((item: InventoryItem) => {
-        inventoryStockMap.set(item.item_code, item.quantity_on_hand || 0);
-      });
-      
-      openJobs.forEach((job: Job) => {
-        const jobQty = job.quantity || 1;
-        const parentOnHand = inventoryStockMap.get(job.item_code) || 0;
-        
-        // Calculate shortage for the parent item (Required - On Hand)
-        // Only calculate BOM requirements if there's a shortage
-        const shortage = Math.max(0, jobQty - parentOnHand);
-        
-        if (shortage > 0) {
-          const bomComponents = bomComponentsMap.get(job.item_code) || [];
-          
-          bomComponents.forEach((comp) => {
-            // BOM requirement is based on shortage, not full job qty
-            const requiredQty = comp.quantity * shortage;
-            const current = componentRequirements.get(comp.component) || 0;
-            componentRequirements.set(comp.component, current + requiredQty);
-          });
-        }
-      });
-
-      // 4.5 Calculate allocated quantities from real job allocations
-      const activeJobNumbers = [
-        ...new Set(openJobs.map((job: any) => job.id || job.jobNumber).filter(Boolean)),
-      ];
-
-      let confirmedOrderAllocations = new Map<string, number>();
+      // 5. Job-component allocations — still the right allocation source for
+      // Manufacturing Components/Raw Materials/Consumables (they're what a
+      // Job actually reserves and consumes), just no longer used for the
+      // manufactured items themselves (step 3 covers those).
+      const activeJobNumbers = [...new Set(openJobs.map((j) => j.job_number).filter(Boolean))];
+      const jobAllocationsByItem = new Map<string, AllocationDetail[]>();
 
       if (activeJobNumbers.length > 0) {
         try {
@@ -197,18 +233,27 @@ export default function MRPRun() {
           const rows = allocRes.data?.data || [];
           rows.forEach((r: any) => {
             const qty = Number(r.allocated_quantity || 0);
-            confirmedOrderAllocations.set(
-              r.item_code,
-              (confirmedOrderAllocations.get(r.item_code) || 0) + qty
-            );
+            if (qty <= 0 || !r.item_code) return;
+            const job = jobByNumber.get(r.job_number);
+            const list = jobAllocationsByItem.get(r.item_code) || [];
+            list.push({
+              source: "job",
+              reference: r.job_number,
+              linkedTo: job ? `Building ${job.assembly}${job.product_name ? ` (${job.product_name})` : ""}` : "-",
+              status: r.status || "allocated",
+              qty,
+            });
+            jobAllocationsByItem.set(r.item_code, list);
           });
         } catch (e) {
           console.error("Failed to load job allocations:", e);
         }
       }
 
-      // 5. Fetch open Purchase Orders (not received/completed) with lines already eager-loaded
-      let openPoMap = new Map<string, number>();
+      // 6. Open Purchase Orders (not received/completed) — kept per-line so
+      // the Open PO drill-down can show exactly which POs and vendors are
+      // covering a shortage, not just a summed quantity.
+      const openPoDetailsByItem = new Map<string, OpenPoDetail[]>();
       try {
         const poRes = await axios.get("/api/purchase-orders");
         const allPOs = Array.isArray(poRes.data) ? poRes.data : poRes.data?.data || [];
@@ -218,42 +263,83 @@ export default function MRPRun() {
           .filter((po: any) => openStatuses.has(po.status))
           .forEach((po: any) => {
             (po.lines || []).forEach((line: any) => {
-              const qty = Number(line.quantity || 0);
-              if (qty > 0 && line.item_code) {
-                openPoMap.set(line.item_code, (openPoMap.get(line.item_code) || 0) + qty);
-              }
+              const ordered = Number(line.quantity || 0);
+              const received = Number(line.received_qty || 0);
+              const pending = Math.max(0, ordered - received);
+              if (pending <= 0 || !line.item_code) return;
+
+              const list = openPoDetailsByItem.get(line.item_code) || [];
+              list.push({
+                po_number: po.po_number,
+                vendor: po.vendor || "-",
+                status: po.status,
+                expected_date: po.expected_date || null,
+                ordered,
+                received,
+                pending,
+              });
+              openPoDetailsByItem.set(line.item_code, list);
             });
           });
       } catch (e) {
         console.error("Failed to load purchase orders:", e);
       }
 
-      // 6. Process each inventory item per MRP spec
+      // 7. Process each inventory item per MRP spec
       const today = new Date();
       const processedItems: MRPItem[] = inventory.map((item: InventoryItem) => {
         const onHand = Math.round(item.quantity_on_hand || 0);
-        const allocated = Math.round(confirmedOrderAllocations.get(item.item_code) || 0);
+        const manufactured = isManufacturedType(item.item_type);
+        const orderDemand = orderDemandByItem.get(item.item_code);
+
+        // Manufactured items (Product/MC): Allocated = confirmed Sales Order
+        // demand. Everything else (Raw Material/Consumable/purchased
+        // Component): Allocated = what open Jobs have actually reserved.
+        const allocated = manufactured
+          ? Math.round(orderDemand?.qty || 0)
+          : Math.round((jobAllocationsByItem.get(item.item_code) || []).reduce((s, a) => s + a.qty, 0));
+
+        const allocationDetails = manufactured
+          ? orderDemand?.lines || []
+          : jobAllocationsByItem.get(item.item_code) || [];
+
+        const openPoDetails = openPoDetailsByItem.get(item.item_code) || [];
+        const openPo = Math.round(openPoDetails.reduce((s, p) => s + p.pending, 0));
+
         const reorderPoint = item.reorder_point != null ? Math.round(item.reorder_point) : null;
         const safetyStockRaw = (item as any).safety_stock;
         const safetyStock = safetyStockRaw != null ? Math.round(safetyStockRaw) : null;
         const leadTimeRaw = (item as any).lead_time_days;
         const leadTimeDays = leadTimeRaw != null && leadTimeRaw > 0 ? Math.round(leadTimeRaw) : null;
-        const bomReq = Math.round(componentRequirements.get(item.item_code) || 0);
-        const openPo = Math.round(openPoMap.get(item.item_code) || 0);
+        const expectedFromJobs = Math.round(item.expected_from_jobs || 0);
+
+        // BOM Req: for a manufactured item itself this is 0 (its own row
+        // isn't a "component" of anything at this level); for everything
+        // else it's the order-driven exploded requirement from step 4.
+        const bomReq = manufactured ? 0 : Math.round(explodedReqByComponent.get(item.item_code) || 0);
 
         // 1. AVAILABLE (can be negative)
         const available = onHand - allocated;
 
-        // 2. NET_REQUIREMENT
+        // 2. NET_REQUIREMENT — compares gross requirement against raw On
+        // Hand (not Available) plus incoming supply, so Allocated stock
+        // already on hand isn't double-counted; matches the Inventory
+        // module's MRP Planner formula.
         const safetyForCalc = safetyStock ?? 0;
-        const netRequirement = Math.max(0, (bomReq + safetyForCalc) - (available + openPo));
+        const netRequirement = Math.max(
+          0,
+          bomReq + safetyForCalc - (onHand + openPo + expectedFromJobs)
+        );
 
         // 3. SHORTAGE_QTY
         const shortageQty = available;
 
-        // 4. SUGGESTION (priority: Deficit > Below Reorder > Sufficient)
+        // 4. SUGGESTION (priority: Deficit > Below Reorder > Sufficient).
+        // Over-allocated (available < 0, e.g. order demand exceeds on-hand
+        // for a Product) and a genuine unmet requirement (netRequirement > 0,
+        // e.g. zero stock against BOM Req) are both real deficits.
         let suggestion: "Sufficient" | "Below Reorder" | "Deficit" = "Sufficient";
-        if (available < 0) {
+        if (available < 0 || netRequirement > 0) {
           suggestion = "Deficit";
         } else if (reorderPoint != null && onHand < reorderPoint) {
           suggestion = "Below Reorder";
@@ -271,7 +357,7 @@ export default function MRPRun() {
         // VALIDATION FLAGS
         const flags: string[] = [];
         if (!item.item_code || !item.item_name) flags.push("Incomplete Record");
-        if (allocated > onHand) flags.push("Deficit");
+        if (allocated > onHand) flags.push("Over-allocated");
         if (openPo > 0 && leadTimeDays == null) flags.push("Lead time missing, cannot estimate arrival");
 
         return {
@@ -293,6 +379,8 @@ export default function MRPRun() {
           order_suggestion: orderSuggestion,
           flags,
           default_supplier: item.default_supplier,
+          allocation_details: allocationDetails,
+          open_po_details: openPoDetails,
         };
       });
 
@@ -735,7 +823,16 @@ export default function MRPRun() {
                           )}
                         </TableCell>
                         <TableCell className="text-right font-medium">
-                          <span className={item.available < 0 ? "text-red-600" : ""}>{item.available}</span>
+                          <button
+                            type="button"
+                            className={cn(
+                              "underline decoration-dotted underline-offset-2 hover:text-primary",
+                              item.available < 0 && "text-red-600"
+                            )}
+                            onClick={() => setAvailabilityDialogItem(item)}
+                          >
+                            {item.available}
+                          </button>
                         </TableCell>
                         <TableCell className="text-right">
                           {item.bom_req > 0 ? (
@@ -746,7 +843,13 @@ export default function MRPRun() {
                         </TableCell>
                         <TableCell className="text-right">
                           {item.open_po > 0 ? (
-                            <span className="text-blue-600">{item.open_po}</span>
+                            <button
+                              type="button"
+                              className="text-blue-600 underline decoration-dotted underline-offset-2 hover:text-primary"
+                              onClick={() => setOpenPoDialogItem(item)}
+                            >
+                              {item.open_po}
+                            </button>
                           ) : (
                             <span className="text-muted-foreground">0</span>
                           )}
@@ -819,6 +922,145 @@ export default function MRPRun() {
             <ForecastingTab />
           </TabsContent>
         </Tabs>
+
+        {/* Availability Details — On Hand / Allocated / Available breakdown,
+            plus exactly what's allocating this item: confirmed Sales Order
+            demand for a Product/MC, or open Job reservations for everything
+            else. */}
+        <Dialog open={!!availabilityDialogItem} onOpenChange={(open) => !open && setAvailabilityDialogItem(null)}>
+          <DialogContent className="max-w-2xl">
+            {availabilityDialogItem && (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Availability Details — {availabilityDialogItem.item_code}</DialogTitle>
+                  <p className="text-sm text-muted-foreground">{availabilityDialogItem.item_name}</p>
+                </DialogHeader>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">On Hand</div>
+                    <div className="mt-1 text-2xl font-semibold">{availabilityDialogItem.on_hand}</div>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">Allocated</div>
+                    <div className="mt-1 text-2xl font-semibold text-amber-600">{availabilityDialogItem.allocated}</div>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">Available</div>
+                    <div className={cn("mt-1 text-2xl font-semibold", availabilityDialogItem.available < 0 && "text-red-600")}>
+                      {availabilityDialogItem.available}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">Available = On Hand − Allocated</p>
+
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">
+                    {isManufacturedType(availabilityDialogItem.item_type)
+                      ? "Allocations from confirmed orders"
+                      : "Allocations from open Jobs"}
+                  </p>
+                  {availabilityDialogItem.allocation_details.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">Nothing is currently allocating this item.</p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{isManufacturedType(availabilityDialogItem.item_type) ? "Order" : "Job"}</TableHead>
+                          <TableHead>{isManufacturedType(availabilityDialogItem.item_type) ? "Customer" : "Building"}</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Qty</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {availabilityDialogItem.allocation_details.map((a, idx) => (
+                          <TableRow key={`${a.reference}-${idx}`}>
+                            <TableCell className="font-medium">{a.reference}</TableCell>
+                            <TableCell>{a.linkedTo}</TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="text-xs">{a.status}</Badge>
+                            </TableCell>
+                            <TableCell className="text-right">{a.qty}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </div>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Open PO Details — every open Purchase Order line still covering
+            this item's shortage. */}
+        <Dialog open={!!openPoDialogItem} onOpenChange={(open) => !open && setOpenPoDialogItem(null)}>
+          <DialogContent className="max-w-3xl">
+            {openPoDialogItem && (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Open PO Details — {openPoDialogItem.item_code}</DialogTitle>
+                  <p className="text-sm text-muted-foreground">{openPoDialogItem.item_name}</p>
+                </DialogHeader>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">Open POs</div>
+                    <div className="mt-1 text-2xl font-semibold">{openPoDialogItem.open_po_details.length}</div>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">Pending Qty</div>
+                    <div className="mt-1 text-2xl font-semibold text-blue-600">{openPoDialogItem.open_po}</div>
+                  </div>
+                  <div className="rounded-lg border p-3">
+                    <div className="text-xs text-muted-foreground">Lead Time</div>
+                    <div className="mt-1 text-2xl font-semibold">
+                      {openPoDialogItem.lead_time_days != null ? `${openPoDialogItem.lead_time_days}d` : "—"}
+                    </div>
+                  </div>
+                </div>
+
+                {openPoDialogItem.open_po_details.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No open Purchase Orders for this item.</p>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>PO No.</TableHead>
+                        <TableHead>Vendor</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Delivery</TableHead>
+                        <TableHead className="text-right">Ordered</TableHead>
+                        <TableHead className="text-right">Received</TableHead>
+                        <TableHead className="text-right">Pending</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {openPoDialogItem.open_po_details.map((po, idx) => (
+                        <TableRow key={`${po.po_number}-${idx}`}>
+                          <TableCell className="font-medium">{po.po_number}</TableCell>
+                          <TableCell>{po.vendor}</TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-xs">{po.status}</Badge>
+                          </TableCell>
+                          <TableCell>{po.expected_date || "—"}</TableCell>
+                          <TableCell className="text-right">{po.ordered}</TableCell>
+                          <TableCell className="text-right">{po.received}</TableCell>
+                          <TableCell className="text-right font-medium">{po.pending}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+
+                <Button variant="outline" onClick={() => navigate("/purchase/purchase-orders")}>
+                  <ExternalLink className="mr-2 h-4 w-4" />
+                  Go to Purchase Orders
+                </Button>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
       </div>
     </Layout>
   );

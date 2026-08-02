@@ -40,6 +40,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { useState, useEffect, useRef } from "react";
 import CustomerDetailDialog from "@/components/customers/CustomerDetailDialog";
+import { CountryCombobox } from "@/components/vendor/CountryCombobox";
+import { PhoneField } from "@/components/vendor/PhoneField";
+import { findCountryByName, validatePhoneDigits } from "@/lib/countries";
 
 interface Customer {
   id: string;
@@ -56,6 +59,7 @@ interface Customer {
   customer_type?: string | null;
   primary_contact?: string | null;
   mobile?: string | null;
+  mobileCode?: string;
   company_name?: string | null;
   pan_number?: string | null;
   cin?: string | null;
@@ -111,6 +115,7 @@ const Customers = () => {
     contact_person: "",
     primary_contact: "",
     mobile: "",
+    mobileCode: "+91",
     email: "",
     billing_address: "",
     shipping_address: "",
@@ -336,15 +341,18 @@ const Customers = () => {
       if (!(newCustomer.shipping_postal_code ?? "").trim())
         missingFields.push("Shipping Postal Code");
 
-      const phoneRegex = /^\d{10}$/;
-      if (newCustomer.mobile && !phoneRegex.test(newCustomer.mobile)) {
+      const phoneError = validatePhoneDigits(newCustomer.country || "", newCustomer.mobile || "");
+      if (phoneError) {
         toast({
           title: "Invalid Phone Number",
-          description: "Phone number must be exactly 10 digits",
+          description: phoneError,
           variant: "destructive",
         });
+        submittingRef.current = false;
+        setIsSubmitting(false);
         return;
       }
+      const composedMobile = `${newCustomer.mobileCode || "+91"} ${newCustomer.mobile || ""}`.trim();
 
       // Only validate GST if the field is non-empty
       if (newCustomer.gst_number && newCustomer.gst_number.trim() !== "") {
@@ -438,12 +446,13 @@ const Customers = () => {
         return;
       }
 
-      // Mobile duplicate check
+      // Mobile duplicate check — compared with country code included, since
+      // that's how the number is stored.
       const mobileExists = customers.some(
         (cust) =>
           cust.mobile &&
           newCustomer.mobile &&
-          cust.mobile === newCustomer.mobile
+          cust.mobile === composedMobile
       );
 
       if (mobileExists) {
@@ -480,6 +489,7 @@ const Customers = () => {
 
       await axios.post("/api/customers", {
         ...newCustomer,
+        mobile: composedMobile,
         customer_code: generateCustomerCode(),
         same_as_billing: newCustomer.sameAsBilling,
       });
@@ -495,6 +505,7 @@ const Customers = () => {
         customer_type: "",
         contact_person: "",
         mobile: "",
+        mobileCode: "+91",
         email: "",
         billing_address: "",
         shipping_address: "",
@@ -509,7 +520,7 @@ const Customers = () => {
         cin: "",
         industry_type: "",
         website: "",
-        same_as_billing: "",
+        sameAsBilling: false,
         separateShipping: false,
 
         shipping_address_line1: "",
@@ -572,15 +583,16 @@ const Customers = () => {
       missingFields.push("Shipping Postal Code");
 
     // Phone validation
-    const phoneRegex = /^\d{10}$/;
-    if (selectedCustomer.mobile && !phoneRegex.test(selectedCustomer.mobile)) {
+    const phoneError = validatePhoneDigits(selectedCustomer.country || "", selectedCustomer.mobile || "");
+    if (phoneError) {
       toast({
         title: "Invalid Phone Number",
-        description: "Phone number must be exactly 10 digits",
+        description: phoneError,
         variant: "destructive",
       });
       return;
     }
+    const composedEditMobile = `${selectedCustomer.mobileCode || "+91"} ${selectedCustomer.mobile || ""}`.trim();
 
     // GST validation (only if provided)
     if (selectedCustomer.gst_number?.trim()) {
@@ -663,7 +675,7 @@ const Customers = () => {
     const mobileExists = customers.some(
       (cust) =>
         cust.id !== selectedCustomer.id &&
-        cust.mobile?.trim() === selectedCustomer.mobile?.trim()
+        cust.mobile?.trim() === composedEditMobile
     );
 
     if (mobileExists) {
@@ -699,7 +711,7 @@ const Customers = () => {
         customer_type: selectedCustomer.customer_type || "",
         contact_person: selectedCustomer.contact_person || "",
         email: selectedCustomer.email || "",
-        mobile: selectedCustomer.mobile || "",
+        mobile: composedEditMobile,
         billing_address: selectedCustomer.billing_address || "",
         shipping_address_line1: selectedCustomer.shipping_address_line1 || "",
         shipping_address_line2: selectedCustomer.shipping_address_line2 || "",
@@ -857,13 +869,11 @@ const Customers = () => {
 
                     <div className="space-y-2">
                       <Label htmlFor="mobile">Mobile Number *</Label>
-                      <Input
-                        id="mobile"
-                        value={newCustomer.mobile || ""}
-                        onChange={(e) =>
-                          setNewCustomer({ ...newCustomer, mobile: e.target.value })
-                        }
-                        placeholder="Enter mobile number"
+                      <PhoneField
+                        dial={newCustomer.mobileCode || "+91"}
+                        onDialChange={(mobileCode) => setNewCustomer({ ...newCustomer, mobileCode })}
+                        number={newCustomer.mobile || ""}
+                        onNumberChange={(mobile) => setNewCustomer({ ...newCustomer, mobile })}
                       />
                     </div>
 
@@ -936,12 +946,14 @@ const Customers = () => {
                         <Label>Address Line 1 *</Label>
                         <Input
                           value={newCustomer.address_line1 || ""}
-                          onChange={(e) =>
-                            setNewCustomer({
-                              ...newCustomer,
-                              address_line1: e.target.value,
-                            })
-                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              address_line1: value,
+                              ...(prev.sameAsBilling ? { shipping_address_line1: value } : {}),
+                            }));
+                          }}
                           placeholder="Enter address line 1"
                         />
                       </div>
@@ -950,12 +962,14 @@ const Customers = () => {
                         <Label>Address Line 2 (Optional)</Label>
                         <Input
                           value={newCustomer.address_line2 || ""}
-                          onChange={(e) =>
-                            setNewCustomer({
-                              ...newCustomer,
-                              address_line2: e.target.value,
-                            })
-                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              address_line2: value,
+                              ...(prev.sameAsBilling ? { shipping_address_line2: value } : {}),
+                            }));
+                          }}
                           placeholder="Enter address line 2"
                         />
                       </div>
@@ -965,9 +979,14 @@ const Customers = () => {
                         <Input
                           id="city"
                           value={newCustomer.city}
-                          onChange={(e) =>
-                            setNewCustomer({ ...newCustomer, city: e.target.value })
-                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              city: value,
+                              ...(prev.sameAsBilling ? { shipping_city: value } : {}),
+                            }));
+                          }}
                           placeholder="Enter City"
                         />
                       </div>
@@ -977,39 +996,31 @@ const Customers = () => {
                         <Label>State *</Label>
                         <Input
                           value={newCustomer.state || ""}
-                          onChange={(e) =>
-                            setNewCustomer({
-                              ...newCustomer,
-                              state: e.target.value,
-                            })
-                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              state: value,
+                              ...(prev.sameAsBilling ? { shipping_state: value } : {}),
+                            }));
+                          }}
                           placeholder="Enter State"
                         />
                       </div>
 
                       <div className="space-y-2">
                         <Label htmlFor="country">Country *</Label>
-                        <Input
-                          id="country"
+                        <CountryCombobox
                           value={newCustomer.country || ""}
-                          onChange={(e) =>
-                            setNewCustomer({ ...newCustomer, country: e.target.value })
+                          onChange={(country, dial) =>
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              country,
+                              ...(dial ? { mobileCode: dial } : {}),
+                              ...(prev.sameAsBilling ? { shipping_country: country } : {}),
+                            }))
                           }
-                          placeholder="Enter Country"
-                          list="countries-list"
                         />
-                        <datalist id="countries-list">
-                          <option value="India" />
-                          <option value="United States" />
-                          <option value="United Kingdom" />
-                          <option value="Canada" />
-                          <option value="Australia" />
-                          <option value="Germany" />
-                          <option value="France" />
-                          <option value="China" />
-                          <option value="Japan" />
-                          <option value="Singapore" />
-                        </datalist>
                       </div>
 
 
@@ -1017,12 +1028,14 @@ const Customers = () => {
                         <Label>Postal Code *</Label>
                         <Input
                           value={newCustomer.postal_code || ""}
-                          onChange={(e) =>
-                            setNewCustomer({
-                              ...newCustomer,
-                              postal_code: e.target.value,
-                            })
-                          }
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              postal_code: value,
+                              ...(prev.sameAsBilling ? { shipping_postal_code: value } : {}),
+                            }));
+                          }}
                           placeholder="Enter Postal Code"
                         />
                       </div>
@@ -1141,30 +1154,13 @@ const Customers = () => {
 
                       <div className="space-y-2">
                         <Label>Country *</Label>
-                        <Input
+                        <CountryCombobox
                           disabled={newCustomer.sameAsBilling}
                           value={newCustomer.shipping_country || ""}
-                          onChange={(e) =>
-                            setNewCustomer({
-                              ...newCustomer,
-                              shipping_country: e.target.value,
-                            })
+                          onChange={(shipping_country) =>
+                            setNewCustomer({ ...newCustomer, shipping_country })
                           }
-                          placeholder="Enter Country"
-                          list="countries-list"
                         />
-                        <datalist id="countries-list">
-                          <option value="India" />
-                          <option value="United States" />
-                          <option value="United Kingdom" />
-                          <option value="Canada" />
-                          <option value="Australia" />
-                          <option value="Germany" />
-                          <option value="France" />
-                          <option value="China" />
-                          <option value="Japan" />
-                          <option value="Singapore" />
-                        </datalist>
                       </div>
 
                       <div className="space-y-2">
@@ -1426,8 +1422,21 @@ const Customers = () => {
                             variant="ghost"
                             size="sm"
                             onClick={() => {
+                              // Stored mobile is "+code digits" — split it back apart for the
+                              // code dropdown + number input. Rows saved before this feature
+                              // existed just have raw digits with no code, so fall back to the
+                              // customer's country dial code (or +91) in that case.
+                              const rawMobile = (customer.mobile || "").trim();
+                              const mobileMatch = rawMobile.match(/^(\+\d{1,4})\s*(.*)$/);
+                              const mobileCode = mobileMatch
+                                ? mobileMatch[1]
+                                : (findCountryByName(customer.country || "")?.dial || "+91");
+                              const mobileDigits = (mobileMatch ? mobileMatch[2] : rawMobile).replace(/\D/g, "");
+
                               setSelectedCustomer({
                                 ...customer,
+                                mobile: mobileDigits,
+                                mobileCode,
                                 sameAsBilling:
                                   customer.address_line1 === customer.shipping_address_line1 &&
                                   customer.city === customer.shipping_city &&
@@ -1521,13 +1530,11 @@ const Customers = () => {
 
                     <div className="space-y-2">
                       <Label htmlFor="edit_mobile">Mobile Number *</Label>
-                      <Input
-                        id="edit_mobile"
-                        value={selectedCustomer.mobile || ""}
-                        onChange={(e) =>
-                          setSelectedCustomer({ ...selectedCustomer, mobile: e.target.value })
-                        }
-                        placeholder="Enter mobile number"
+                      <PhoneField
+                        dial={selectedCustomer.mobileCode || "+91"}
+                        onDialChange={(mobileCode) => setSelectedCustomer({ ...selectedCustomer, mobileCode })}
+                        number={selectedCustomer.mobile || ""}
+                        onNumberChange={(mobile) => setSelectedCustomer({ ...selectedCustomer, mobile })}
                       />
                     </div>
 
@@ -1602,12 +1609,14 @@ const Customers = () => {
                         <Label>Address Line 1 *</Label>
                         <Input
                           value={selectedCustomer.address_line1 || ""}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.target.value;
                             setSelectedCustomer({
                               ...selectedCustomer,
-                              address_line1: e.target.value,
-                            })
-                          }
+                              address_line1: value,
+                              ...(selectedCustomer.sameAsBilling ? { shipping_address_line1: value } : {}),
+                            });
+                          }}
                           placeholder="Enter address line 1"
                         />
                       </div>
@@ -1616,12 +1625,14 @@ const Customers = () => {
                         <Label>Address Line 2</Label>
                         <Input
                           value={selectedCustomer.address_line2 || ""}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.target.value;
                             setSelectedCustomer({
                               ...selectedCustomer,
-                              address_line2: e.target.value,
-                            })
-                          }
+                              address_line2: value,
+                              ...(selectedCustomer.sameAsBilling ? { shipping_address_line2: value } : {}),
+                            });
+                          }}
                           placeholder="Enter address line 2"
                         />
                       </div>
@@ -1630,12 +1641,14 @@ const Customers = () => {
                         <Label>City *</Label>
                         <Input
                           value={selectedCustomer.city || ""}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.target.value;
                             setSelectedCustomer({
                               ...selectedCustomer,
-                              city: e.target.value,
-                            })
-                          }
+                              city: value,
+                              ...(selectedCustomer.sameAsBilling ? { shipping_city: value } : {}),
+                            });
+                          }}
                           placeholder="Enter city"
                         />
                       </div>
@@ -1644,41 +1657,31 @@ const Customers = () => {
                         <Label>State *</Label>
                         <Input
                           value={selectedCustomer.state || ""}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.target.value;
                             setSelectedCustomer({
                               ...selectedCustomer,
-                              state: e.target.value,
-                            })
-                          }
+                              state: value,
+                              ...(selectedCustomer.sameAsBilling ? { shipping_state: value } : {}),
+                            });
+                          }}
                           placeholder="Enter state"
                         />
                       </div>
 
                       <div className="space-y-2">
                         <Label>Country *</Label>
-                        <Input
+                        <CountryCombobox
                           value={selectedCustomer.country || ""}
-                          onChange={(e) =>
+                          onChange={(country, dial) =>
                             setSelectedCustomer({
                               ...selectedCustomer,
-                              country: e.target.value,
+                              country,
+                              ...(dial ? { mobileCode: dial } : {}),
+                              ...(selectedCustomer.sameAsBilling ? { shipping_country: country } : {}),
                             })
                           }
-                          placeholder="Enter Country"
-                          list="countries-list"
                         />
-                        <datalist id="countries-list">
-                          <option value="India" />
-                          <option value="United States" />
-                          <option value="United Kingdom" />
-                          <option value="Canada" />
-                          <option value="Australia" />
-                          <option value="Germany" />
-                          <option value="France" />
-                          <option value="China" />
-                          <option value="Japan" />
-                          <option value="Singapore" />
-                        </datalist>
                       </div>
 
                       <div className="space-y-2">
@@ -1689,6 +1692,7 @@ const Customers = () => {
                             setSelectedCustomer({
                               ...selectedCustomer,
                               postal_code: e.target.value,
+                              ...(selectedCustomer.sameAsBilling ? { shipping_postal_code: e.target.value } : {}),
                             })
                           }
                           placeholder="Enter postal code"
@@ -1792,30 +1796,13 @@ const Customers = () => {
 
                       <div className="space-y-2">
                         <Label>Country *</Label>
-                        <Input
+                        <CountryCombobox
                           disabled={selectedCustomer.sameAsBilling}
                           value={selectedCustomer.shipping_country || ""}
-                          onChange={(e) =>
-                            setSelectedCustomer({
-                              ...selectedCustomer,
-                              shipping_country: e.target.value,
-                            })
+                          onChange={(shipping_country) =>
+                            setSelectedCustomer({ ...selectedCustomer, shipping_country })
                           }
-                          placeholder="Enter Country"
-                          list="countries-list"
                         />
-                        <datalist id="countries-list">
-                          <option value="India" />
-                          <option value="United States" />
-                          <option value="United Kingdom" />
-                          <option value="Canada" />
-                          <option value="Australia" />
-                          <option value="Germany" />
-                          <option value="France" />
-                          <option value="China" />
-                          <option value="Japan" />
-                          <option value="Singapore" />
-                        </datalist>
                       </div>
 
                       <div className="space-y-2">

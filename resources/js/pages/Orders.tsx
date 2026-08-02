@@ -4572,13 +4572,46 @@ useEffect(() => {
 
   const statSkeleton = <div className="mt-2 h-7 w-16 animate-pulse rounded bg-muted" />;
 
+  const dashboardStatCards: Array<{
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tone: "primary" | "success" | "warning" | "destructive";
+    render: () => React.ReactNode;
+  }> = [
+    { label: "Orders This Month", icon: ShoppingCart, tone: "primary", render: () => dashboardStats.monthOrders },
+    { label: "Order Value", icon: Receipt, tone: "success", render: () => <Money value={dashboardStats.orderValue || 0} /> },
+    { label: "Pending Delivery", icon: Truck, tone: "warning", render: () => dashboardStats.pendingDelivery },
+    { label: "Overdue", icon: AlertCircle, tone: "destructive", render: () => dashboardStats.overdue },
+  ];
+
+  const toneClasses: Record<string, { icon: string; value: string }> = {
+    primary: { icon: "bg-primary/10 text-primary", value: "text-foreground" },
+    success: { icon: "bg-success/10 text-success", value: "text-foreground" },
+    warning: { icon: "bg-warning/10 text-warning", value: "text-foreground" },
+    destructive: { icon: "bg-destructive/10 text-destructive", value: "text-destructive" },
+  };
+
   const renderDashboard = () => (
     <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Orders This Month</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-primary">{dashboardStats.monthOrders}</div>}</div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Order Value</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-success"> <Money value={dashboardStats.orderValue || 0} /></div>}</div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Pending Delivery</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-warning">{dashboardStats.pendingDelivery}</div>}</div>
-        <div className="rounded-lg border bg-card p-4 shadow-sm"><div className="text-[11px] uppercase tracking-wide text-muted-foreground">Overdue</div>{ordersLoading ? statSkeleton : <div className="mt-2 text-2xl font-semibold text-destructive">{dashboardStats.overdue}</div>}</div>
+        {dashboardStatCards.map(({ label, icon: Icon, tone, render }) => (
+          <div
+            key={label}
+            className="flex items-center gap-4 rounded-lg border bg-card p-4 shadow-sm transition-shadow hover:shadow-md"
+          >
+            <div className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-full", toneClasses[tone].icon)}>
+              <Icon className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-muted-foreground">{label}</div>
+              {ordersLoading ? statSkeleton : (
+                <div className={cn("mt-0.5 text-2xl font-semibold tabular-nums", toneClasses[tone].value)}>
+                  {render()}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
       </div>
       {(() => {
         const ingredientsDetail = (row: OrderStatusRow) => (
@@ -4965,23 +4998,32 @@ useEffect(() => {
 
                   {/* Raw materials directly short on this line (not via an MC) */}
                   {Array.isArray(line.rm_shortages) && line.rm_shortages.length > 0 && (
-                    <div className="p-4 space-y-2">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Raw materials short — purchase</p>
-                      {line.rm_shortages.map((s: any) => (
-                        <div key={s.component} className="space-y-0.5 text-xs">
-                          <div className="flex items-center justify-between text-destructive">
-                            <span>{s.component}{s.item_name ? ` — ${s.item_name}` : ""}</span>
-                            <span>Short {s.shortage}</span>
+                    <div>
+                      <div className="bg-slate-100 dark:bg-slate-800/60 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Raw Materials to Purchase
+                      </div>
+                      <div className="divide-y">
+                        {line.rm_shortages.map((s: any) => (
+                          <div key={s.component} className="p-4 space-y-1.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <div className="font-semibold text-foreground">{s.component}</div>
+                                {s.item_name && <div className="text-xs text-muted-foreground">{s.item_name}</div>}
+                              </div>
+                              <Badge variant="destructive" className="shrink-0">Short {s.shortage}</Badge>
+                            </div>
+                            <div className="text-xs">
+                              {s.open_po_expected_date ? (
+                                <span className="text-muted-foreground">
+                                  On order: <span className="font-medium text-foreground">{s.open_po_qty}</span> via {s.open_po_number} — expected <span className="font-medium text-foreground">{s.open_po_expected_date}</span>
+                                </span>
+                              ) : (
+                                <span className="text-destructive">No open PO — nothing on order for this shortage</span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-muted-foreground">
-                            {s.open_po_expected_date ? (
-                              <>On order: {s.open_po_qty} via {s.open_po_number} — expected {s.open_po_expected_date}</>
-                            ) : (
-                              <span className="text-destructive">No open PO — nothing on order for this shortage</span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -5168,7 +5210,14 @@ useEffect(() => {
             <div className="flex items-center justify-between border-b bg-portal-fieldset px-5 py-4">
               <div className="flex items-center gap-2">
                 <div>
-                  <h3 className="text-sm font-semibold">Order Status</h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold">Order Status</h3>
+                    {!ordersLoading && (
+                      <Badge variant="secondary" className="h-5 rounded-full px-2 text-[11px] font-medium tabular-nums">
+                        {filteredStatusRows.length}
+                      </Badge>
+                    )}
+                  </div>
                   <p className="text-xs text-muted-foreground">Ingredient and production readiness per order</p>
                 </div>
                 <Popover>
@@ -5234,25 +5283,25 @@ useEffect(() => {
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
-                  <TableRow>
-                    <TableHead>Order #</TableHead>
-                    <TableHead>Customer</TableHead>
-                    <TableHead>Reference #</TableHead>
-                    <TableHead>Total</TableHead>
-                    <TableHead>Delivery deadline</TableHead>
-                    <TableHead>Ingredients</TableHead>
-                    <TableHead>Production</TableHead>
-                    <TableHead>Finished Goods Stock</TableHead>
-                    <TableHead>Raw Material Stock</TableHead>
-                    <TableHead>Production Plan</TableHead>
-                    <TableHead>Ingredients Status</TableHead>
-                    <TableHead>Recommendation</TableHead>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Order #</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Customer</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Reference #</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Total</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Delivery deadline</TableHead>
+                    <TableHead className="border-l text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Ingredients</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Production</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Finished Goods Stock</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Raw Material Stock</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Production Plan</TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Ingredients Status</TableHead>
+                    <TableHead className="border-l text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Recommendation</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {ordersLoading && (
                     <TableRow>
-                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={12} className="py-10 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Loading orders…
@@ -5262,7 +5311,7 @@ useEffect(() => {
                   )}
                   {!ordersLoading && computingOrderStatus && orderStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
+                      <TableCell colSpan={12} className="py-10 text-center text-sm text-muted-foreground">
                         <span className="inline-flex items-center gap-2">
                           <Loader2 className="h-4 w-4 animate-spin" />
                           Checking stock, ingredients, and production status…
@@ -5272,17 +5321,27 @@ useEffect(() => {
                   )}
                   {!ordersLoading && !computingOrderStatus && filteredStatusRows.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={12} className="py-8 text-center text-sm text-muted-foreground">
-                        No {dashboardOrderTab === "done" ? "completed" : "open"} orders.
+                      <TableCell colSpan={12} className="py-12 text-center">
+                        <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
+                          <Package className="h-8 w-8 opacity-40" />
+                          <p className="text-sm font-medium text-foreground">
+                            No {dashboardOrderTab === "done" ? "completed" : "open"} orders
+                          </p>
+                          <p className="text-xs">
+                            {dashboardOrderTab === "done"
+                              ? "Orders will show up here once their production is done."
+                              : "New orders with manufactured lines will show up here."}
+                          </p>
+                        </div>
                       </TableCell>
                     </TableRow>
                   )}
                   {filteredStatusRows.map((row) => (
-                    <TableRow key={row.order.id}>
-                      <TableCell className="font-mono text-xs text-primary whitespace-nowrap">{row.order.order_no}</TableCell>
-                      <TableCell className="whitespace-nowrap">{row.order.customer}</TableCell>
+                    <TableRow key={row.order.id} className="hover:bg-muted/40">
+                      <TableCell className="font-mono text-xs font-medium text-primary whitespace-nowrap">{row.order.order_no}</TableCell>
+                      <TableCell className="font-medium whitespace-nowrap">{row.order.customer}</TableCell>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{row.order.reference_no || "-"}</TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="whitespace-nowrap tabular-nums">
                         <Money
                           value={(row.order.items || []).reduce(
                             (sum: number, item: any) => sum + (Number(item.total_amount) || 0),
@@ -5291,13 +5350,15 @@ useEffect(() => {
                         />
                       </TableCell>
                       <TableCell className="text-xs whitespace-nowrap">{row.order.expected_delivery_date || "-"}</TableCell>
-                      <TableCell>{ingredientsBadge(row)}</TableCell>
+                      <TableCell className="border-l">{ingredientsBadge(row)}</TableCell>
                       <TableCell>{productionBadge(row)}</TableCell>
                       <TableCell>{fgStockBadge(row)}</TableCell>
                       <TableCell>{rmStockBadge(row)}</TableCell>
                       <TableCell>{productionPlanBadge(row)}</TableCell>
                       <TableCell>{ingredientsPlanBadge(row)}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[220px]">{row.planRecommendation || "-"}</TableCell>
+                      <TableCell className="border-l text-xs text-muted-foreground max-w-[220px]">
+                        <span className="line-clamp-2">{row.planRecommendation || "-"}</span>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

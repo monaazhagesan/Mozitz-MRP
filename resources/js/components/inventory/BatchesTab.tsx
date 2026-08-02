@@ -11,7 +11,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import StatCard from "@/components/StatCard";
 import {
   Plus, X, Package as PackageIcon, AlertTriangle, TrendingDown, Download, FileText, Trash2, Eye, Pencil,
-  PackageSearch, Check,
+  PackageSearch, Check, ToggleRight, Truck, Layers, Send, History, ArrowRight,
+  Boxes, CheckCircle2, Warehouse, Wrench, MapPin,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import axios from "axios";
@@ -32,6 +33,7 @@ type BatchRow = {
   location_id: string | null;
   location_name: string | null;
   expiration_date: string | null;
+  days_to_expiry: number | null;
   notes: string | null;
   created_at: string;
   is_synthetic: false;
@@ -74,6 +76,7 @@ const BatchesTab = () => {
   const [typeFilter, setTypeFilter] = useState<"all" | "Product" | "Material">("all");
   const [showEmpty, setShowEmpty] = useState(false);
   const [locationFilter, setLocationFilter] = useState<string>("all");
+  const [expiryThreshold, setExpiryThreshold] = useState<30 | 60 | 90>(30);
   const [colName, setColName] = useState("");
   const [colItemCode, setColItemCode] = useState("");
   const [colBatchNumber, setColBatchNumber] = useState("");
@@ -119,8 +122,12 @@ const BatchesTab = () => {
   // "available" to keep — the server frees them the moment the group is
   // replaced, so add them back on top of the normal unbatched remainder.
   const eligibleItems = useMemo(() => {
+    // Matches ItemBatchController::validateLine — only items with batch
+    // tracking actually enabled can be tagged into a batch (this used to be
+    // looser than the backend check, letting a pick through here that the
+    // server would then reject on submit).
     return unbatched
-      .filter(u => u.item_mode !== "variant")
+      .filter(u => u.item_mode === "batch")
       .map(u => {
         const heldByThisGroup = editingOriginalRows.find(r => r.item_code === u.item_code)?.quantity ?? 0;
         return { ...u, quantity: round3(u.quantity + heldByThisGroup) };
@@ -134,6 +141,15 @@ const BatchesTab = () => {
       .filter(i => !groupItems.some(g => g.item_code === i.item_code))
       .map(i => ({ ...i })),
     [eligibleItems, groupItems]
+  );
+
+  // Tracking-enabled items that don't show up in the picker above because
+  // they have zero on-hand stock — nothing to manually tag yet. These fill
+  // in automatically (no manual tagging needed) the moment they receive
+  // real stock via GRN or a completed job.
+  const zeroStockTrackedItems = useMemo(
+    () => unbatched.filter(u => u.item_mode === "batch" && u.quantity <= 0.0001),
+    [unbatched]
   );
 
   const resetDialog = () => {
@@ -333,6 +349,14 @@ const BatchesTab = () => {
     return { groupedBatches: Array.from(byNumber.entries()), syntheticRows: synthetic };
   }, [filteredRows]);
 
+  // Soonest-to-expire first; batches already past expiration (negative
+  // days_to_expiry) sort to the very top since they need attention first.
+  const expiringBatches = useMemo(() => {
+    return batches
+      .filter(b => b.days_to_expiry !== null && b.days_to_expiry <= expiryThreshold && b.quantity > 0)
+      .sort((a, b) => (a.days_to_expiry as number) - (b.days_to_expiry as number));
+  }, [batches, expiryThreshold]);
+
   const exportRows = () =>
     filteredRows.map(r => ({
       Name: r.item_name,
@@ -418,8 +442,8 @@ const BatchesTab = () => {
             <div>
               <h2 className="text-2xl font-semibold">Batch tracking</h2>
               <p className="text-muted-foreground mt-1 max-w-md">
-                Batch tracking provides full traceability of materials and products throughout their
-                lifecycle, from purchasing and manufacturing to sales and beyond.
+                Live, end-to-end batch tracking — batch quantities update automatically with every real
+                stock movement, so what you see here always matches what actually happened on the floor.
               </p>
             </div>
           </div>
@@ -427,9 +451,10 @@ const BatchesTab = () => {
           <div className="grid md:grid-cols-2 gap-8">
             <div className="space-y-3">
               {[
-                "Monitor product and material movement across your supply chain",
-                "Assign unique batch numbers to each set of purchased or manufactured items",
-                "Set expiry dates to manage shelf life",
+                "Every GRN receipt, job completion, and material issue updates batch quantities automatically — no manual syncing",
+                "Materials are drawn FEFO (nearest expiry first) by default, with a manual batch override when you need one",
+                "Every movement is logged to that batch's history, and upcoming expirations surface in the Expiry Alerts panel",
+                "Batches can be tagged to a warehouse location, so consumption draws from the right site's stock",
               ].map(text => (
                 <div key={text} className="flex items-start gap-2">
                   <Check className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
@@ -442,9 +467,10 @@ const BatchesTab = () => {
               <h3 className="text-sm font-semibold mb-3">How batch tracking works:</h3>
               <div className="space-y-3">
                 {[
-                  "Enable batch tracking for each product or material on the item card",
-                  "Assign batches to purchased items, and choose items from specific batches for manufacturing or sales",
-                  "Assigning batches to manufactured items enables you to choose specific batches for sales, providing a full traceability line",
+                  "Enable batch tracking for a product or material — no existing stock is required to turn it on",
+                  "Receive it via GRN, or complete a job that produces it — a batch is created (or topped up) automatically with quantity, expiry, and location",
+                  "Issue materials against a job — batches are consumed FEFO by default, or pick a specific batch yourself; either way it's recorded against that exact batch",
+                  "Use New Batch only to tag stock that already existed before tracking was turned on — everything after that point is automatic",
                 ].map((text, idx) => (
                   <div key={text} className="flex items-start gap-3">
                     <div className="h-5 w-5 rounded-full bg-blue-600 text-white text-xs flex items-center justify-center shrink-0 mt-0.5">
@@ -454,11 +480,39 @@ const BatchesTab = () => {
                   </div>
                 ))}
               </div>
-
-              <Button className="mt-6" onClick={() => setEnablePickerOpen(true)}>
-                Choose an item for batch tracking
-              </Button>
             </div>
+          </div>
+
+          <div className="mt-8 pt-6 border-t">
+            <h3 className="text-sm font-semibold mb-4">The flow, end to end:</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { icon: ToggleRight, label: "Enable tracking", sub: "on the item" },
+                { icon: Truck, label: "Receive stock", sub: "GRN or job completion" },
+                { icon: Layers, label: "Batch auto-updates", sub: "quantity, expiry, location" },
+                { icon: Send, label: "Issue stock", sub: "FEFO, or pick a batch" },
+                { icon: History, label: "History & alerts", sub: "every move logged" },
+              ].map((step, idx, arr) => (
+                <Fragment key={step.label}>
+                  <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 min-w-[132px]">
+                    <div className="h-8 w-8 rounded-full bg-blue-50 flex items-center justify-center shrink-0">
+                      <step.icon className="h-4 w-4 text-blue-600" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium leading-tight">{step.label}</p>
+                      <p className="text-[11px] text-muted-foreground leading-tight truncate">{step.sub}</p>
+                    </div>
+                  </div>
+                  {idx < arr.length - 1 && (
+                    <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                  )}
+                </Fragment>
+              ))}
+            </div>
+
+            <Button className="mt-6" onClick={() => setEnablePickerOpen(true)}>
+              Choose an item for batch tracking
+            </Button>
           </div>
         </div>
 
@@ -470,23 +524,113 @@ const BatchesTab = () => {
   return (
     <div className="space-y-4">
       <div className="grid gap-4 md:grid-cols-4">
-        <StatCard title="Total Batches" value={stats.total_batches} icon={PackageIcon} />
-        <StatCard title="Active Batches" value={stats.active_batches} icon={PackageIcon} />
-        <StatCard title="Expiring Soon" value={stats.expiring_soon} icon={AlertTriangle} />
-        <StatCard title="Total Stock" value={stats.total_stock} icon={TrendingDown} />
+        <StatCard title="Total Batches" value={stats.total_batches} icon={Boxes} />
+        <StatCard title="Active Batches" value={stats.active_batches} icon={CheckCircle2} variant="success" />
+        <StatCard title="Expiring Soon" value={stats.expiring_soon} icon={AlertTriangle} variant="warning" />
+        <StatCard title="Total Stock" value={stats.total_stock} icon={Warehouse} variant="accent" />
+      </div>
+
+      <div className="border rounded-xl overflow-hidden shadow-sm">
+        <div className="flex items-center justify-between p-4 border-b bg-gradient-to-r from-amber-50 to-transparent flex-wrap gap-2">
+          <div className="flex items-center gap-3">
+            <div className="h-8 w-8 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-4 w-4 text-amber-700" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold leading-tight">Expiry Alerts</p>
+              <p className="text-xs text-muted-foreground leading-tight">
+                {expiringBatches.length} batch{expiringBatches.length === 1 ? "" : "es"} need attention
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
+            {([30, 60, 90] as const).map(d => (
+              <Button
+                key={d}
+                size="sm"
+                variant="ghost"
+                className={expiryThreshold === d ? "bg-background shadow-sm" : "text-muted-foreground"}
+                onClick={() => setExpiryThreshold(d)}
+              >
+                {d} days
+              </Button>
+            ))}
+          </div>
+        </div>
+        {expiringBatches.length === 0 ? (
+          <div className="p-8 text-center">
+            <CheckCircle2 className="h-6 w-6 text-emerald-500 mx-auto mb-2" />
+            <p className="text-sm text-muted-foreground">Nothing expiring within {expiryThreshold} days.</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Item</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Batch number</TableHead>
+                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Qty</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Location</TableHead>
+                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Expiration date</TableHead>
+                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Days left</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {expiringBatches.map(b => {
+                  const days = b.days_to_expiry as number;
+                  const urgent = days < 0 || days <= 7;
+                  const urgency = days < 0 ? "destructive" : days <= 7 ? "destructive" : days <= 30 ? "secondary" : "outline";
+                  return (
+                    <TableRow key={b.id} className={`hover:bg-muted/40 transition-colors ${urgent ? "border-l-2 border-l-red-500" : ""}`}>
+                      <TableCell>
+                        <span className="font-medium">{b.item_name}</span>
+                        <span className="text-xs text-muted-foreground ml-2 font-mono">{b.item_code}</span>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className="font-mono text-[11px] font-normal">{b.batch_number}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right font-medium tabular-nums">{b.quantity}</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {b.location_name ? (
+                          <span className="inline-flex items-center gap-1"><MapPin className="h-3 w-3" />{b.location_name}</span>
+                        ) : "—"}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">{b.expiration_date}</TableCell>
+                      <TableCell className="text-right">
+                        <Badge variant={urgency as any}>{days < 0 ? `Expired ${Math.abs(days)}d ago` : `${days}d left`}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
       </div>
 
       <div className="space-y-4">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-2">
-            <Button variant={typeFilter === "all" ? "default" : "outline"} onClick={() => setTypeFilter("all")}>All</Button>
-            <Button variant={typeFilter === "Product" ? "default" : "outline"} onClick={() => setTypeFilter("Product")}>Products</Button>
-            <Button variant={typeFilter === "Material" ? "default" : "outline"} onClick={() => setTypeFilter("Material")}>Materials</Button>
+        <div className="flex items-center justify-between flex-wrap gap-3 bg-card border rounded-xl p-3">
+          <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
+            <Button
+              size="sm" variant="ghost"
+              className={typeFilter === "all" ? "bg-background shadow-sm" : "text-muted-foreground"}
+              onClick={() => setTypeFilter("all")}
+            >All</Button>
+            <Button
+              size="sm" variant="ghost"
+              className={typeFilter === "Product" ? "bg-background shadow-sm" : "text-muted-foreground"}
+              onClick={() => setTypeFilter("Product")}
+            ><PackageIcon className="h-3.5 w-3.5 mr-1.5" />Products</Button>
+            <Button
+              size="sm" variant="ghost"
+              className={typeFilter === "Material" ? "bg-background shadow-sm" : "text-muted-foreground"}
+              onClick={() => setTypeFilter("Material")}
+            ><Wrench className="h-3.5 w-3.5 mr-1.5" />Materials</Button>
           </div>
-          <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <Switch id="show-empty" checked={showEmpty} onCheckedChange={setShowEmpty} />
-              <Label htmlFor="show-empty" className="text-sm">Show empty batches</Label>
+              <Label htmlFor="show-empty" className="text-sm text-muted-foreground">Show empty batches</Label>
             </div>
             <Select value={locationFilter} onValueChange={setLocationFilter}>
               <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
@@ -495,24 +639,27 @@ const BatchesTab = () => {
                 {locations.map(l => <SelectItem key={l.id} value={l.id}>{l.location_name}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button variant="ghost" size="icon" title="Export XLSX" onClick={exportXLSX}>
-              <Download className="h-4 w-4" />
-            </Button>
-            <Button variant="ghost" size="icon" title="Export PDF" onClick={exportPDF}>
-              <FileText className="h-4 w-4" />
-            </Button>
+            <div className="flex items-center gap-1 border rounded-lg p-1">
+              <Button variant="ghost" size="sm" title="Export as spreadsheet" onClick={exportXLSX} className="text-muted-foreground">
+                <Download className="h-3.5 w-3.5 mr-1.5" /> XLSX
+              </Button>
+              <div className="w-px h-4 bg-border" />
+              <Button variant="ghost" size="sm" title="Export as PDF" onClick={exportPDF} className="text-muted-foreground">
+                <FileText className="h-3.5 w-3.5 mr-1.5" /> PDF
+              </Button>
+            </div>
             <Button variant="outline" onClick={() => setEnablePickerOpen(true)}>
-              <PackageSearch className="h-4 w-4 mr-1" /> Enable Tracking
+              <PackageSearch className="h-4 w-4 mr-1.5" /> Enable Tracking
             </Button>
-            <Button onClick={openDialog}>
-              <Plus className="h-4 w-4 mr-1" /> New Batch
+            <Button onClick={openDialog} className="shadow-sm">
+              <Plus className="h-4 w-4 mr-1.5" /> New Batch
             </Button>
           </div>
         </div>
 
-        <div className="border rounded-lg">
+        <div className="border rounded-xl overflow-hidden shadow-sm">
           <div className="flex items-center justify-between p-3 border-b bg-muted/30">
-            <span className="text-sm font-medium">{totalRowCount} row{totalRowCount === 1 ? "" : "s"}</span>
+            <Badge variant="secondary" className="font-normal">{totalRowCount} row{totalRowCount === 1 ? "" : "s"}</Badge>
           </div>
           <div className="overflow-x-auto">
             {loading ? (
@@ -520,32 +667,32 @@ const BatchesTab = () => {
             ) : (
               <Table>
                 <TableHeader>
-                  <TableRow className="bg-muted/50">
+                  <TableRow className="bg-muted/40 hover:bg-muted/40">
                     <TableHead>
-                      <span>Name</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Name</span>
                       <Input placeholder="Filter" className="h-7 mt-1 text-xs" value={colName} onChange={(e) => setColName(e.target.value)} />
                     </TableHead>
                     <TableHead>
-                      <span>Item code</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Item code</span>
                       <Input placeholder="Filter" className="h-7 mt-1 text-xs" value={colItemCode} onChange={(e) => setColItemCode(e.target.value)} />
                     </TableHead>
                     <TableHead>
-                      <span>Batch number</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Batch number</span>
                       <Input placeholder="Filter" className="h-7 mt-1 text-xs" value={colBatchNumber} onChange={(e) => setColBatchNumber(e.target.value)} />
                     </TableHead>
                     <TableHead className="text-right">
-                      <span>In stock</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">In stock</span>
                       <Input placeholder="Min qty" type="number" className="h-7 mt-1 text-xs" value={colInStock} onChange={(e) => setColInStock(e.target.value)} />
                     </TableHead>
                     <TableHead>
-                      <span>Expiration date</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Expiration date</span>
                       <Input type="date" className="h-7 mt-1 text-xs" value={colExpiration} onChange={(e) => setColExpiration(e.target.value)} />
                     </TableHead>
                     <TableHead>
-                      <span>Created date</span>
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Created date</span>
                       <Input type="date" className="h-7 mt-1 text-xs" value={colCreated} onChange={(e) => setColCreated(e.target.value)} />
                     </TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -562,50 +709,62 @@ const BatchesTab = () => {
                       {groupedBatches.map(([batchNum, rows]) => (
                         <Fragment key={`group-${batchNum}`}>
                           {rows.length > 1 && (
-                            <TableRow className="bg-muted/20">
+                            <TableRow className="bg-muted/20 hover:bg-muted/30">
                               <TableCell colSpan={2} className="font-semibold text-xs">
-                                <span className="font-mono">{batchNum}</span>
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Layers className="h-3.5 w-3.5 text-muted-foreground" />
+                                  <span className="font-mono">{batchNum}</span>
+                                </span>
                                 <span className="text-muted-foreground font-normal ml-2">({rows.length} items)</span>
                               </TableCell>
                               <TableCell><Badge variant="outline" className="text-[10px]">Group</Badge></TableCell>
                               <TableCell colSpan={3} />
                               <TableCell className="text-right whitespace-nowrap">
-                                <Button size="icon" variant="ghost" className="h-7 w-7" title="View" onClick={() => setViewingBatchNumber(batchNum)}>
+                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => setViewingBatchNumber(batchNum)}>
                                   <Eye className="h-3.5 w-3.5" />
                                 </Button>
-                                <Button size="icon" variant="ghost" className="h-7 w-7" title="Edit" onClick={() => openEditDialog(batchNum)}>
+                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => openEditDialog(batchNum)}>
                                   <Pencil className="h-3.5 w-3.5" />
                                 </Button>
-                                <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" title="Delete whole batch" onClick={() => deleteGroup(batchNum)}>
+                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-red-50 text-red-600" title="Delete whole batch" onClick={() => deleteGroup(batchNum)}>
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </Button>
                               </TableCell>
                             </TableRow>
                           )}
                           {rows.map(r => (
-                            <TableRow key={r.id}>
-                              <TableCell className={rows.length > 1 ? "pl-6" : ""}>
-                                <span className="text-primary hover:underline cursor-pointer">{r.item_name}</span>
+                            <TableRow key={r.id} className="hover:bg-muted/40 transition-colors">
+                              <TableCell className={rows.length > 1 ? "pl-9" : ""}>
+                                <div className="flex items-center gap-2.5">
+                                  {rows.length <= 1 && (
+                                    <div className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 ${r.item_type === "Material" ? "bg-orange-50 text-orange-600" : "bg-blue-50 text-blue-600"}`}>
+                                      {r.item_type === "Material" ? <Wrench className="h-3.5 w-3.5" /> : <PackageIcon className="h-3.5 w-3.5" />}
+                                    </div>
+                                  )}
+                                  <button type="button" className="text-primary hover:underline text-left font-medium" onClick={() => setViewingBatchNumber(r.batch_number)}>
+                                    {r.item_name}
+                                  </button>
+                                </div>
                               </TableCell>
-                              <TableCell>{r.item_code}</TableCell>
-                              <TableCell><span className="font-mono text-xs">{r.batch_number}</span></TableCell>
+                              <TableCell className="text-muted-foreground font-mono text-xs">{r.item_code}</TableCell>
+                              <TableCell><Badge variant="outline" className="font-mono text-[11px] font-normal">{r.batch_number}</Badge></TableCell>
                               <TableCell className="text-right">
-                                <span className="text-primary hover:underline cursor-pointer">{r.quantity}</span>
+                                <span className="font-semibold tabular-nums">{r.quantity}</span>
                               </TableCell>
-                              <TableCell>{r.expiration_date ?? "-"}</TableCell>
-                              <TableCell>{new Date(r.created_at).toLocaleDateString()}</TableCell>
+                              <TableCell className="text-muted-foreground">{r.expiration_date ?? "—"}</TableCell>
+                              <TableCell className="text-muted-foreground">{new Date(r.created_at).toLocaleDateString()}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
                                 {rows.length === 1 && (
                                   <>
-                                    <Button size="icon" variant="ghost" className="h-7 w-7" title="View" onClick={() => setViewingBatchNumber(r.batch_number)}>
+                                    <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => setViewingBatchNumber(r.batch_number)}>
                                       <Eye className="h-3.5 w-3.5" />
                                     </Button>
-                                    <Button size="icon" variant="ghost" className="h-7 w-7" title="Edit" onClick={() => openEditDialog(r.batch_number)}>
+                                    <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => openEditDialog(r.batch_number)}>
                                       <Pencil className="h-3.5 w-3.5" />
                                     </Button>
                                   </>
                                 )}
-                                <Button size="icon" variant="ghost" className="h-7 w-7 text-red-600" title="Delete" onClick={() => deleteBatch(r.id)}>
+                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-red-50 text-red-600" title="Delete" onClick={() => deleteBatch(r.id)}>
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </Button>
                               </TableCell>
@@ -614,15 +773,22 @@ const BatchesTab = () => {
                         </Fragment>
                       ))}
                       {syntheticRows.map(r => (
-                        <TableRow key={`unbatched-${r.item_code}`}>
-                          <TableCell><span className="text-primary hover:underline cursor-pointer">{r.item_name}</span></TableCell>
-                          <TableCell>{r.item_code}</TableCell>
-                          <TableCell><Badge variant="secondary">Unbatched</Badge></TableCell>
-                          <TableCell className="text-right">
-                            <span className="text-primary hover:underline cursor-pointer">{r.quantity}</span>
+                        <TableRow key={`unbatched-${r.item_code}`} className="hover:bg-muted/40 transition-colors">
+                          <TableCell>
+                            <div className="flex items-center gap-2.5">
+                              <div className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 ${r.item_type === "Material" ? "bg-orange-50 text-orange-600" : "bg-blue-50 text-blue-600"}`}>
+                                {r.item_type === "Material" ? <Wrench className="h-3.5 w-3.5" /> : <PackageIcon className="h-3.5 w-3.5" />}
+                              </div>
+                              <span className="font-medium">{r.item_name}</span>
+                            </div>
                           </TableCell>
-                          <TableCell>-</TableCell>
-                          <TableCell>-</TableCell>
+                          <TableCell className="text-muted-foreground font-mono text-xs">{r.item_code}</TableCell>
+                          <TableCell><Badge variant="secondary" className="font-normal">Unbatched</Badge></TableCell>
+                          <TableCell className="text-right">
+                            <span className="font-semibold tabular-nums">{r.quantity}</span>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">—</TableCell>
+                          <TableCell className="text-muted-foreground">—</TableCell>
                           <TableCell className="text-right" />
                         </TableRow>
                       ))}
@@ -725,6 +891,12 @@ const BatchesTab = () => {
                   <button type="button" className="text-primary underline" onClick={() => { setDialogOpen(false); setEnablePickerOpen(true); }}>
                     Enable tracking for an item
                   </button>
+                </p>
+              )}
+              {zeroStockTrackedItems.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {zeroStockTrackedItems.length} tracked item{zeroStockTrackedItems.length === 1 ? "" : "s"} not shown — zero stock on hand, nothing to tag yet
+                  ({zeroStockTrackedItems.map(i => i.item_code).join(", ")}). They'll appear here automatically once received via GRN or a completed job — no manual tagging needed.
                 </p>
               )}
             </div>

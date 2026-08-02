@@ -27,6 +27,9 @@ class GRNItem extends Model
         'unit_price',
         'total_amount',
         'rejection_reason',
+        'batch_number',
+        'expiration_date',
+        'location_id',
         'created_at'
     ];
 

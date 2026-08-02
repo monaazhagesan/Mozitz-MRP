@@ -21,8 +21,11 @@ class ItemBatchController extends Controller
         $batchesByItem = $batches->groupBy('item_code');
         $itemsByCode = $items->keyBy('item_code');
 
-        $batchRows = $batches->map(function (ItemBatch $b) use ($itemsByCode) {
+        $today = now()->startOfDay();
+
+        $batchRows = $batches->map(function (ItemBatch $b) use ($itemsByCode, $today) {
             $item = $itemsByCode->get($b->item_code);
+            $daysToExpiry = $b->expiration_date ? $today->diffInDays($b->expiration_date, false) : null;
             return [
                 'id' => $b->id,
                 'item_code' => $b->item_code,
@@ -34,6 +37,7 @@ class ItemBatchController extends Controller
                 'location_id' => $b->location_id,
                 'location_name' => $b->location?->location_name,
                 'expiration_date' => $b->expiration_date?->toDateString(),
+                'days_to_expiry' => $daysToExpiry === null ? null : (int) $daysToExpiry,
                 'notes' => $b->notes,
                 'created_at' => $b->created_at,
                 'is_synthetic' => false,
@@ -63,7 +67,6 @@ class ItemBatchController extends Controller
             })
             ->values();
 
-        $today = now()->startOfDay();
         $stats = [
             'total_batches' => $batches->count(),
             'active_batches' => $batches->filter(function (ItemBatch $b) use ($today) {
@@ -106,6 +109,10 @@ class ItemBatchController extends Controller
 
         if ($item->item_mode === 'variant') {
             return "Item {$item->item_code} is variant-tracked and cannot have batches.";
+        }
+
+        if ($item->item_mode !== 'batch') {
+            return "Item {$item->item_code} doesn't have batch tracking enabled yet — enable it first.";
         }
 
         $query = ItemBatch::where('user_id', auth()->id())->where('item_code', $line['item_code']);

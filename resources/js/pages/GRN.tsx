@@ -55,7 +55,12 @@ interface POLineItem {
   acceptedQty: number;
   rejectedQty: number;
   rejectionReason: string;
+  batchNumber: string;
+  expirationDate: string;
+  locationId: string;
 }
+
+type LocationOption = { id: string; location_name: string };
 
 interface PODetails {
   poNumber: string;
@@ -80,6 +85,7 @@ const GRN = () => {
   const [poLines, setPOLines] = useState<POLineItem[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
+  const [locations, setLocations] = useState<LocationOption[]>([]);
   
   // Receipt details
   const [receiptDate, setReceiptDate] = useState(new Date().toISOString().split('T')[0]);
@@ -212,6 +218,12 @@ const filteredGRNs = useMemo(() => {
     fetchGRNs();
   }, []);
 
+  useEffect(() => {
+    axios.get("/api/locations")
+      .then(res => setLocations(res.data?.data ?? []))
+      .catch(() => setLocations([]));
+  }, []);
+
  const fetchGRNs = async () => {
   try {
     setLoading(true);
@@ -311,6 +323,9 @@ const handleFind = async () => {
         acceptedQty: 0,
         rejectedQty: 0,
         rejectionReason: "",
+        batchNumber: "",
+        expirationDate: "",
+        locationId: "",
       }));
 
     console.log("Pending PO lines:", lines);
@@ -468,6 +483,9 @@ const handleCreateReceipt = async () => {
     unit_price: Number(item.unitPrice),
     total_amount: Number(item.acceptedQty * item.unitPrice),
     rejection_reason: item.rejectionReason || null,
+    batch_number: item.batchNumber || null,
+    expiration_date: item.expirationDate || null,
+    location_id: item.locationId || null,
   };
 
   console.log("Posting GRN item:", payload); // <-- check payload before sending
@@ -493,16 +511,24 @@ const handleCreateReceipt = async () => {
         );
 
        if (existingStock) {
+  // quantity_on_hand was already incremented server-side by
+  // POST /api/grn-items above (GRNItemController::store), which also
+  // logged the StockTransaction and updated the batch — re-adding
+  // acceptedQty here would double-count it. Only sync unit_cost.
   await axios.put(`/api/inventory-stock/${existingStock.id}`, {
     item_code: existingStock.itemCode,
     item_name: existingStock.itemName, // REQUIRED
     item_type: existingStock.itemType ,
     location: existingStock.location,   // REQUIRED
-    quantity_on_hand: Number(existingStock.quantityOnHand) + item.acceptedQty,
+    quantity_on_hand: Number(existingStock.quantityOnHand),
     unit_cost: item.unitPrice,
     last_transaction_date: new Date().toISOString().slice(0, 19).replace('T', ' '),
   });
         } else {
+          // No InventoryStock row exists yet for this item, so the GRN
+          // item's server-side stock increment silently no-oped (it can
+          // only update a row that already exists) — create it here with
+          // the accepted quantity so the receipt isn't lost.
           await axios.post("/api/inventory-stock", {
     item_code: item.itemCode,
     item_name: item.description,
@@ -514,17 +540,6 @@ const handleCreateReceipt = async () => {
     last_transaction_date: new Date().toISOString().slice(0, 19).replace('T', ' '),
   });
         }
-
-        // Stock transaction log
-        await axios.post("/api/stock-transactions", {
-          item_code: item.itemCode,
-          transaction_type: "GRN_IN",
-          reference_type: "GRN",
-          reference_number: grnNumberToUse,
-          quantity: item.acceptedQty,
-          unit_cost: item.unitPrice,
-          notes: `Received via GRN from PO ${supplierDetails.poNumber}`,
-        });
       } catch (err: any) {
         console.error("Failed inventory update for item:", item.itemCode, err.response?.data || err.message);
       }
@@ -766,6 +781,9 @@ const handleCreateReceipt = async () => {
                           <TableHead className="text-xs">Accepted</TableHead>
                           <TableHead className="text-xs">Rejected</TableHead>
                           <TableHead className="text-xs">Rejection Reason</TableHead>
+                          <TableHead className="text-xs">Batch Number</TableHead>
+                          <TableHead className="text-xs">Expiration</TableHead>
+                          <TableHead className="text-xs">Location</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -822,6 +840,41 @@ const handleCreateReceipt = async () => {
                                 placeholder="Reason"
                                 disabled={line.rejectedQty === 0}
                               />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                value={line.batchNumber}
+                                onChange={(e) => updateLineField(line.id, 'batchNumber', e.target.value)}
+                                className="h-8 w-28"
+                                placeholder="Auto"
+                                disabled={line.acceptedQty === 0}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="date"
+                                value={line.expirationDate}
+                                onChange={(e) => updateLineField(line.id, 'expirationDate', e.target.value)}
+                                className="h-8 w-36"
+                                disabled={line.acceptedQty === 0}
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select
+                                value={line.locationId || "none"}
+                                onValueChange={(v) => updateLineField(line.id, 'locationId', v === "none" ? "" : v)}
+                                disabled={line.acceptedQty === 0}
+                              >
+                                <SelectTrigger className="h-8 w-32 text-xs">
+                                  <SelectValue placeholder="Location" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="none">—</SelectItem>
+                                  {locations.map((loc) => (
+                                    <SelectItem key={loc.id} value={loc.id}>{loc.location_name}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
                             </TableCell>
                           </TableRow>
                         ))}

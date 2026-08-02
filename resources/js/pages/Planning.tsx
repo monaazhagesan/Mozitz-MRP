@@ -112,6 +112,10 @@ const generateJobNumber = (jobs: any[]) => {
 // real "Pending" value.
 const statusLabel = (status: string) => (status === "Pending" ? "Released" : status);
 
+// completion_date comes back as a full datetime ("2026-07-30 20:37:00") —
+// the Due Date column only needs the date part.
+const dateOnly = (value: string | null | undefined) => (value ? value.split(/[ T]/)[0] : value);
+
 const Planning = () => {
   const { toast } = useToast();
   const location = useLocation();
@@ -2072,8 +2076,6 @@ const handleFindJobs = useCallback(
                       <TableHead>Due Date</TableHead>
                       <TableHead>Priority</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Ops</TableHead>
-                      <TableHead className="text-right">Comp.</TableHead>
                       <TableHead className="w-[190px]">Update Status</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
@@ -2097,7 +2099,7 @@ const handleFindJobs = useCallback(
                         <TableCell className="whitespace-nowrap">{job.assembly || "N/A"}</TableCell>
                         <TableCell className="text-right">{job.start}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                          {job.completion_date || "-"}
+                          {dateOnly(job.completion_date) || "-"}
                         </TableCell>
                         <TableCell>
                           <Badge
@@ -2122,12 +2124,6 @@ const handleFindJobs = useCallback(
                           >
                             {statusLabel(job.status)}
                           </Badge>
-                        </TableCell>
-                        <TableCell className="text-right text-sm text-muted-foreground">
-                          {job.operations?.length || 0}
-                        </TableCell>
-                        <TableCell className="text-right text-sm text-muted-foreground">
-                          {job.bomItems?.length || 0}
                         </TableCell>
                         <TableCell>
                           {job.jobType?.toLowerCase() !== "discrete" && job.status !== "Completed" ? (
@@ -2284,7 +2280,7 @@ const handleFindJobs = useCallback(
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-muted-foreground">Due Date</span>
-                          <span className="font-medium">{job.completion_date || "-"}</span>
+                          <span className="font-medium">{dateOnly(job.completion_date) || "-"}</span>
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-muted-foreground">Priority</span>
