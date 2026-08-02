@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
   Search, Plus, Mail, Phone, Download, Upload, Edit, Trash2, Eye,
-  Building2, Users, Star, IndianRupee, MapPin, Globe2,
+  Building2, Users, Star, IndianRupee, MapPin, Globe2, FileText, Paperclip,
 } from "lucide-react";
 import axios from "axios";
 import { Money } from "@/components/Money";
@@ -70,11 +70,14 @@ interface Vendor {
   branch: string | null;
 
   vendor_type?: string | null;
-  attachments: FileList | null;
-  gstCertificate: File | null;
-  panCopy: File | null;
-  agreement: File | null;
-  kycDocuments: FileList | null;
+  // Stored file paths, as returned by the API — gst_certificate/pan_copy/
+  // agreement are single paths, attachments/kyc_documents are JSON-encoded
+  // arrays of paths (see VendorController::store/update).
+  attachments?: string | null;
+  gst_certificate?: string | null;
+  pan_copy?: string | null;
+  agreement?: string | null;
+  kyc_documents?: string | null;
 
   // Optional text fields
   notes: string;
@@ -152,6 +155,73 @@ const Vendors = () => {
       setLoading(false);
     }
   };
+
+  // 50MB — matches the backend's max:51200 (KB) rule on every vendor file
+  // field, so a too-large file is rejected immediately instead of only
+  // after the upload finishes.
+  const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
+  const MAX_FILE_SIZE_LABEL = "50MB";
+
+  const validateSingleFile = (file: File | null): boolean => {
+    if (file && file.size > MAX_FILE_SIZE_BYTES) {
+      toast({
+        title: "File too large",
+        description: `${file.name} is over the ${MAX_FILE_SIZE_LABEL} limit.`,
+        variant: "destructive",
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const validateFileList = (files: FileList | null): boolean => {
+    if (!files) return true;
+    for (const file of Array.from(files)) {
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        toast({
+          title: "File too large",
+          description: `${file.name} is over the ${MAX_FILE_SIZE_LABEL} limit.`,
+          variant: "destructive",
+        });
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // attachments/kyc_documents come back from the API as a JSON-encoded
+  // array of storage paths (see VendorController::store/update).
+  const parseFilePaths = (json?: string | null): string[] => {
+    if (!json) return [];
+    try {
+      const parsed = JSON.parse(json);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const fileNameFromPath = (path: string) => path.split("/").pop() || path;
+
+  const vendorFileUrl = (vendorId: string, path: string, download = false) =>
+    `/api/vendors/${vendorId}/file?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
+
+  const FileLink = ({ vendorId, path }: { vendorId: string; path: string }) => (
+    <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+      <span className="flex items-center gap-2 min-w-0 truncate">
+        <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+        <span className="truncate">{fileNameFromPath(path)}</span>
+      </span>
+      <div className="flex items-center gap-1 shrink-0">
+        <Button variant="ghost" size="sm" className="h-7 hover:bg-blue-50 hover:text-blue-600" asChild>
+          <a href={vendorFileUrl(vendorId, path)} target="_blank" rel="noopener noreferrer">View</a>
+        </Button>
+        <Button variant="ghost" size="sm" className="h-7 hover:bg-emerald-50 hover:text-emerald-600" asChild>
+          <a href={vendorFileUrl(vendorId, path, true)}><Download className="h-3.5 w-3.5" /></a>
+        </Button>
+      </div>
+    </div>
+  );
 
   const getRatingBadge = (rating?: string | null) => {
     const value = rating || "Standard";
@@ -659,6 +729,25 @@ const Vendors = () => {
     });
   };
 
+  // Columns here must match VendorController::import's positional reading
+  // of each CSV row exactly (vendor_id, company, contact_person, email,
+  // phone, total_orders, rating, status, vendor_name) — this is the only
+  // place in the UI that shows a user what format the importer expects.
+  const handleDownloadSample = () => {
+    const csvContent = [
+      ["vendor_id", "company", "contact_person", "email", "phone", "total_orders", "rating", "status", "vendor_name"],
+      ["VEN-000001", "Acme Supplies Pvt Ltd", "Ravi Kumar", "ravi@acmesupplies.com", "+91 9876543210", "0", "Standard", "Active", "Acme Supplies"],
+    ].map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv" });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vendors_import_sample.csv";
+    a.click();
+    window.URL.revokeObjectURL(url);
+  };
+
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -704,6 +793,10 @@ const Vendors = () => {
             <Button variant="outline" onClick={handleExport} className="shadow-sm">
               <Download className="h-4 w-4 mr-2" />
               Export
+            </Button>
+            <Button variant="outline" onClick={handleDownloadSample} title="Download a sample CSV showing the expected import format">
+              <FileText className="h-4 w-4 mr-2" />
+              Sample Format
             </Button>
             <Button variant="outline" asChild>
               <label htmlFor="import-file" className="cursor-pointer">
@@ -1045,40 +1138,51 @@ const Vendors = () => {
                         <Input
                           type="file"
                           multiple
-                          onChange={(e) =>
-                            setNewVendor({ ...newVendor, attachments: e.target.files })
-                          }
+                          onChange={(e) => {
+                            if (!validateFileList(e.target.files)) { e.target.value = ""; return; }
+                            setNewVendor({ ...newVendor, attachments: e.target.files });
+                          }}
                         />
+                        <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL} each</p>
                       </div>
 
                       <div className="space-y-2">
                         <Label>GST Certificate</Label>
                         <Input
                           type="file"
-                          onChange={(e) =>
-                            setNewVendor({ ...newVendor, gstCertificate: e.target.files?.[0] ?? null })
-                          }
+                          onChange={(e) => {
+                            const file = e.target.files?.[0] ?? null;
+                            if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                            setNewVendor({ ...newVendor, gstCertificate: file });
+                          }}
                         />
+                        <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                       </div>
 
                       <div className="space-y-2">
                         <Label>PAN Copy</Label>
                         <Input
                           type="file"
-                          onChange={(e) =>
-                            setNewVendor({ ...newVendor, panCopy: e.target.files?.[0] ?? null })
-                          }
+                          onChange={(e) => {
+                            const file = e.target.files?.[0] ?? null;
+                            if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                            setNewVendor({ ...newVendor, panCopy: file });
+                          }}
                         />
+                        <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                       </div>
 
                       <div className="space-y-2">
                         <Label>Agreement</Label>
                         <Input
                           type="file"
-                          onChange={(e) =>
-                            setNewVendor({ ...newVendor, agreement: e.target.files?.[0] ?? null })
-                          }
+                          onChange={(e) => {
+                            const file = e.target.files?.[0] ?? null;
+                            if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                            setNewVendor({ ...newVendor, agreement: file });
+                          }}
                         />
+                        <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                       </div>
 
                       <div className="space-y-2">
@@ -1086,10 +1190,12 @@ const Vendors = () => {
                         <Input
                           type="file"
                           multiple
-                          onChange={(e) =>
-                            setNewVendor({ ...newVendor, kycDocuments: e.target.files })
-                          }
+                          onChange={(e) => {
+                            if (!validateFileList(e.target.files)) { e.target.value = ""; return; }
+                            setNewVendor({ ...newVendor, kycDocuments: e.target.files });
+                          }}
                         />
+                        <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL} each</p>
                       </div>
                     </div>
                   </TabsContent>
@@ -1229,69 +1335,258 @@ const Vendors = () => {
                                 {vendor.company} - Vendor Details
                               </DialogTitle>
                             </DialogHeader>
-                            <div className="space-y-6">
-                              <Card>
-                                <CardHeader>
-                                  <CardTitle>Contact Information</CardTitle>
-                                </CardHeader>
-                                <CardContent className="grid grid-cols-2 gap-4">
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Contact Person</p>
-                                    <p className="font-medium">{vendor.contact_person}</p>
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Email</p>
-                                    <p className="font-medium">{vendor.email}</p>
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Phone</p>
-                                    <p className="font-medium">{vendor.phone}</p>
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Vendor ID</p>
-                                    <p className="font-medium">{vendor.vendor_id}</p>
-                                  </div>
-                                </CardContent>
-                              </Card>
 
-                              <Card>
-                                <CardHeader>
-                                  <CardTitle>Purchase Statistics</CardTitle>
-                                </CardHeader>
-                                <CardContent className="grid grid-cols-3 gap-4">
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Total Orders</p>
-                                    <p className="text-2xl font-bold">{vendor.orders_count || 0}</p>
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Total Purchases</p>
-                                    <p className="text-2xl font-bold"><Money value={vendor.total_purchases || 0} /></p>
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">Pending Payments</p>
-                                    <p className="text-2xl font-bold text-orange-600">
-                                       <Money value={vendor.pending_payments || 0} />
-                                    </p>
-                                  </div>
-                                </CardContent>
-                              </Card>
+                            <Tabs defaultValue="overview" className="w-full">
+                              <TabsList className="grid w-full grid-cols-4">
+                                <TabsTrigger value="overview">Overview</TabsTrigger>
+                                <TabsTrigger value="general">General Info</TabsTrigger>
+                                <TabsTrigger value="business">Business Info</TabsTrigger>
+                                <TabsTrigger value="additional">Additional Info</TabsTrigger>
+                              </TabsList>
 
-                              <Card>
-                                <CardHeader>
-                                  <CardTitle>Status & Rating</CardTitle>
-                                </CardHeader>
-                                <CardContent className="grid grid-cols-2 gap-4">
-                                  <div>
-                                    <p className="text-sm text-muted-foreground mb-2">Status</p>
-                                    {getStatusBadge(vendor.status)}
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground mb-2">Rating</p>
-                                    {getRatingBadge(vendor.rating)}
-                                  </div>
-                                </CardContent>
-                              </Card>
-                            </div>
+                              <TabsContent value="overview" className="space-y-6 mt-4">
+                                <Card>
+                                  <CardHeader>
+                                    <CardTitle>Contact Information</CardTitle>
+                                  </CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Contact Person</p>
+                                      <p className="font-medium">{vendor.contact_person || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Email</p>
+                                      <p className="font-medium">{vendor.email || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Phone</p>
+                                      <p className="font-medium">{vendor.phone || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Vendor ID</p>
+                                      <p className="font-medium">{vendor.vendor_id}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader>
+                                    <CardTitle>Purchase Statistics</CardTitle>
+                                  </CardHeader>
+                                  <CardContent className="grid grid-cols-3 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Total Orders</p>
+                                      <p className="text-2xl font-bold">{vendor.orders_count || 0}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Total Purchases</p>
+                                      <p className="text-2xl font-bold"><Money value={vendor.total_purchases || 0} /></p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Pending Payments</p>
+                                      <p className="text-2xl font-bold text-orange-600">
+                                         <Money value={vendor.pending_payments || 0} />
+                                      </p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader>
+                                    <CardTitle>Status & Rating</CardTitle>
+                                  </CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground mb-2">Status</p>
+                                      {getStatusBadge(vendor.status)}
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground mb-2">Rating</p>
+                                      {getRatingBadge(vendor.rating)}
+                                    </div>
+                                  </CardContent>
+                                </Card>
+                              </TabsContent>
+
+                              <TabsContent value="general" className="mt-4">
+                                <Card>
+                                  <CardContent className="grid grid-cols-2 gap-4 pt-6">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Vendor Name</p>
+                                      <p className="font-medium">{vendor.vendor_name || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Vendor Type</p>
+                                      <p className="font-medium">{vendor.vendor_type || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Company Name</p>
+                                      <p className="font-medium">{vendor.company || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Contact Person</p>
+                                      <p className="font-medium">{vendor.contact_person || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Email</p>
+                                      <p className="font-medium">{vendor.email || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Phone</p>
+                                      <p className="font-medium">{vendor.phone || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Country</p>
+                                      <p className="font-medium">{vendor.country || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Currency</p>
+                                      <p className="font-medium">{vendor.currency || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground mb-1">Rating</p>
+                                      {getRatingBadge(vendor.rating)}
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground mb-1">Status</p>
+                                      {getStatusBadge(vendor.status)}
+                                    </div>
+                                  </CardContent>
+                                </Card>
+                              </TabsContent>
+
+                              <TabsContent value="business" className="space-y-6 mt-4">
+                                <Card>
+                                  <CardHeader><CardTitle className="text-sm">Business Registration</CardTitle></CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Business Number / CIN</p>
+                                      <p className="font-medium">{vendor.business_number || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Incorporation Details</p>
+                                      <p className="font-medium">{vendor.incorporation_details || "—"}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader><CardTitle className="text-sm">Tax Details</CardTitle></CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">GST Number</p>
+                                      <p className="font-medium">{vendor.gst_number || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Other Tax Details</p>
+                                      <p className="font-medium">{vendor.other_tax_details || "—"}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader><CardTitle className="text-sm">Addresses</CardTitle></CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Billing Address</p>
+                                      <p className="font-medium whitespace-pre-wrap">{vendor.billing_address || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Shipping Address</p>
+                                      <p className="font-medium whitespace-pre-wrap">{vendor.shipping_address || "—"}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader><CardTitle className="text-sm">Bank Details</CardTitle></CardHeader>
+                                  <CardContent className="grid grid-cols-2 gap-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Bank Name</p>
+                                      <p className="font-medium">{vendor.bank_name || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Account Number</p>
+                                      <p className="font-medium">{vendor.account_number || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">IFSC Code</p>
+                                      <p className="font-medium">{vendor.ifsc_code || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Branch</p>
+                                      <p className="font-medium">{vendor.branch || "—"}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+                              </TabsContent>
+
+                              <TabsContent value="additional" className="space-y-6 mt-4">
+                                <Card>
+                                  <CardHeader><CardTitle className="text-sm">Notes & Tags</CardTitle></CardHeader>
+                                  <CardContent className="space-y-4">
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Notes / Remarks</p>
+                                      <p className="font-medium whitespace-pre-wrap">{vendor.notes || "—"}</p>
+                                    </div>
+                                    <div>
+                                      <p className="text-sm text-muted-foreground">Tags / Categories</p>
+                                      <p className="font-medium">{vendor.tags || "—"}</p>
+                                    </div>
+                                  </CardContent>
+                                </Card>
+
+                                <Card>
+                                  <CardHeader className="flex flex-row items-center gap-2">
+                                    <Paperclip className="h-4 w-4 text-muted-foreground" />
+                                    <CardTitle className="text-sm">Attachments</CardTitle>
+                                  </CardHeader>
+                                  <CardContent className="space-y-4">
+                                    {(() => {
+                                      const singleFiles: { label: string; path: string | null | undefined }[] = [
+                                        { label: "GST Certificate", path: vendor.gst_certificate },
+                                        { label: "PAN Copy", path: vendor.pan_copy },
+                                        { label: "Agreement", path: vendor.agreement },
+                                      ].filter(f => f.path);
+                                      const attachmentPaths = parseFilePaths(vendor.attachments);
+                                      const kycPaths = parseFilePaths(vendor.kyc_documents);
+                                      const nothing = singleFiles.length === 0 && attachmentPaths.length === 0 && kycPaths.length === 0;
+
+                                      if (nothing) {
+                                        return <p className="text-sm text-muted-foreground">No files uploaded for this vendor.</p>;
+                                      }
+
+                                      return (
+                                        <>
+                                          {singleFiles.map(f => (
+                                            <div key={f.label}>
+                                              <p className="text-xs text-muted-foreground mb-1">{f.label}</p>
+                                              <FileLink vendorId={vendor.id} path={f.path as string} />
+                                            </div>
+                                          ))}
+                                          {attachmentPaths.length > 0 && (
+                                            <div>
+                                              <p className="text-xs text-muted-foreground mb-1">Attachments</p>
+                                              <div className="space-y-2">
+                                                {attachmentPaths.map(p => <FileLink key={p} vendorId={vendor.id} path={p} />)}
+                                              </div>
+                                            </div>
+                                          )}
+                                          {kycPaths.length > 0 && (
+                                            <div>
+                                              <p className="text-xs text-muted-foreground mb-1">KYC Documents</p>
+                                              <div className="space-y-2">
+                                                {kycPaths.map(p => <FileLink key={p} vendorId={vendor.id} path={p} />)}
+                                              </div>
+                                            </div>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
+                                  </CardContent>
+                                </Card>
+                              </TabsContent>
+                            </Tabs>
                           </DialogContent>
                         </Dialog>
                         <Button variant="ghost" size="sm" className="hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => handleEditVendor(vendor)}>
@@ -1617,52 +1912,51 @@ const Vendors = () => {
                     <Input
                       type="file"
                       multiple
-                      onChange={(e) =>
-                        setEditVendor({
-                          ...editVendor,
-                          attachments: e.target.files
-                        })
-                      }
+                      onChange={(e) => {
+                        if (!validateFileList(e.target.files)) { e.target.value = ""; return; }
+                        setEditVendor({ ...editVendor, attachments: e.target.files });
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL} each</p>
                   </div>
 
                   <div className="space-y-2">
                     <Label>GST Certificate</Label>
                     <Input
                       type="file"
-                      onChange={(e) =>
-                        setEditVendor({
-                          ...editVendor,
-                          gstCertificate: e.target.files?.[0] ?? null
-                        })
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                        setEditVendor({ ...editVendor, gstCertificate: file });
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                   </div>
 
                   <div className="space-y-2">
                     <Label>PAN Copy</Label>
                     <Input
                       type="file"
-                      onChange={(e) =>
-                        setEditVendor({
-                          ...editVendor,
-                          panCopy: e.target.files?.[0] ?? null
-                        })
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                        setEditVendor({ ...editVendor, panCopy: file });
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                   </div>
 
                   <div className="space-y-2">
                     <Label>Agreement</Label>
                     <Input
                       type="file"
-                      onChange={(e) =>
-                        setEditVendor({
-                          ...editVendor,
-                          agreement: e.target.files?.[0] ?? null
-                        })
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        if (!validateSingleFile(file)) { e.target.value = ""; return; }
+                        setEditVendor({ ...editVendor, agreement: file });
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL}</p>
                   </div>
 
                   <div className="space-y-2">
@@ -1670,13 +1964,12 @@ const Vendors = () => {
                     <Input
                       type="file"
                       multiple
-                      onChange={(e) =>
-                        setEditVendor({
-                          ...editVendor,
-                          kycDocuments: e.target.files
-                        })
-                      }
+                      onChange={(e) => {
+                        if (!validateFileList(e.target.files)) { e.target.value = ""; return; }
+                        setEditVendor({ ...editVendor, kycDocuments: e.target.files });
+                      }}
                     />
+                    <p className="text-xs text-muted-foreground">Max file size: {MAX_FILE_SIZE_LABEL} each</p>
                   </div>
                 </div>
               </TabsContent>

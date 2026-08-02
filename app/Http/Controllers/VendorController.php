@@ -82,11 +82,15 @@ class VendorController extends Controller
         'vendor_type' => 'nullable|string',
         'notes' => 'nullable|string',
         'tags' => 'nullable|string',
+        // 51200 KB = 50 MB, matches the client-side check and the same
+        // limit used for purchase order document uploads.
         'attachments' => 'nullable|array',
-        'gst_certificate' => 'nullable|file',
-        'pan_copy' => 'nullable|file',
-        'agreement' => 'nullable|file',
+        'attachments.*' => 'file|max:51200',
+        'gst_certificate' => 'nullable|file|max:51200',
+        'pan_copy' => 'nullable|file|max:51200',
+        'agreement' => 'nullable|file|max:51200',
         'kyc_documents' => 'nullable|array',
+        'kyc_documents.*' => 'file|max:51200',
     ]);
 
     $data['user_id'] = Auth::id();
@@ -176,16 +180,16 @@ public function update(Request $request, $id)
         'notes' => 'nullable|string',
         'tags' => 'nullable|string',
 
-        // Single files
-        'gst_certificate' => 'nullable|file',
-        'pan_copy' => 'nullable|file',
-        'agreement' => 'nullable|file',
+        // Single files — 51200 KB = 50 MB, matches the client-side check.
+        'gst_certificate' => 'nullable|file|max:51200',
+        'pan_copy' => 'nullable|file|max:51200',
+        'agreement' => 'nullable|file|max:51200',
 
         // Multiple files
         'attachments' => 'nullable',
-        'attachments.*' => 'file',
+        'attachments.*' => 'file|max:51200',
         'kyc_documents' => 'nullable',
-        'kyc_documents.*' => 'file',
+        'kyc_documents.*' => 'file|max:51200',
     ]);
 
     // ---------- Single files ----------
@@ -229,6 +233,37 @@ public function update(Request $request, $id)
         'message' => 'Vendor updated successfully',
         'data' => $vendor
     ]);
+}
+
+/**
+ * Streams a previously-uploaded vendor file back for viewing (inline) or
+ * downloading (?download=1). $path must be one of this vendor's own
+ * stored file paths — checked against an explicit allow-list built from
+ * the vendor's own columns, so a caller can't substitute an arbitrary
+ * storage path to read another vendor's (or another user's) files.
+ */
+public function downloadFile(Request $request, $id)
+{
+    $vendor = Vendor::where('id', $id)
+        ->where('user_id', Auth::id())
+        ->firstOrFail();
+
+    $path = $request->query('path');
+
+    $singleFiles = array_filter([$vendor->gst_certificate, $vendor->pan_copy, $vendor->agreement]);
+    $attachmentFiles = $vendor->attachments ? (json_decode($vendor->attachments, true) ?: []) : [];
+    $kycFiles = $vendor->kyc_documents ? (json_decode($vendor->kyc_documents, true) ?: []) : [];
+    $allowedPaths = array_merge($singleFiles, $attachmentFiles, $kycFiles);
+
+    if (!$path || !in_array($path, $allowedPaths, true) || !Storage::exists($path)) {
+        abort(404, 'File not found');
+    }
+
+    $filename = basename($path);
+
+    return $request->boolean('download')
+        ? Storage::download($path, $filename)
+        : Storage::response($path, $filename);
 }
 
 public function destroy($id)

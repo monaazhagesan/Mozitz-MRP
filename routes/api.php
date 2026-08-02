@@ -105,6 +105,7 @@ Route::get('/vendors/create', [VendorController::class, 'create']);
 Route::post('/vendors', [VendorController::class, 'store']);
 Route::get('/vendors/{id}', [VendorController::class, 'show']);
 Route::get('/vendors/{id}/edit', [VendorController::class, 'edit']);
+Route::get('/vendors/{id}/file', [VendorController::class, 'downloadFile']);
 Route::put('/vendors/{id}', [VendorController::class, 'update']);
 Route::delete('/vendors/{id}', [VendorController::class, 'destroy']);
 Route::post('/vendors/import', [VendorController::class, 'import']);
