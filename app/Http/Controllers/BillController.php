@@ -171,6 +171,10 @@ class BillController extends Controller
                 'po_id' => $po->id,
                 'po_number' => $po->po_number,
                 'vendor' => $po->vendor,
+                // Always derived from the PO being billed, not trusted from
+                // client input — a Bill must always be in the same currency
+                // as its originating Purchase Order.
+                'currency' => $po->currency ?: 'INR',
                 'bill_date' => $data['bill_date'] ?? now()->toDateString(),
                 'due_date' => $data['due_date'] ?? null,
                 'status' => 'Draft',
@@ -245,6 +249,40 @@ class BillController extends Controller
     }
 
     /**
+     * Dedicated approve/reject endpoints — mirrors
+     * InvoiceController::approveInvoice/rejectInvoice's shape, adapted to
+     * Bill's flat status field (Draft/Approved/Void, no separate
+     * approval_status column).
+     */
+    public function approve($id)
+    {
+        $bill = Bill::where('user_id', Auth::id())->findOrFail($id);
+
+        if ($bill->status !== 'Draft') {
+            return response()->json(['message' => 'Only a Draft bill can be approved.'], 422);
+        }
+
+        $bill->status = 'Approved';
+        $bill->save();
+
+        return response()->json($bill);
+    }
+
+    public function reject($id)
+    {
+        $bill = Bill::where('user_id', Auth::id())->findOrFail($id);
+
+        if ($bill->status !== 'Draft') {
+            return response()->json(['message' => 'Only a Draft bill can be rejected.'], 422);
+        }
+
+        $bill->status = 'Void';
+        $bill->save();
+
+        return response()->json($bill);
+    }
+
+    /**
      * Record a payment against a Bill — updates the Bill's own running
      * totals and keeps the linked Supplier Payable (matched by reference
      * Bill/{bill_number}) in sync, since that's the ledger users actually
@@ -253,6 +291,12 @@ class BillController extends Controller
     public function recordPayment(Request $request, $id)
     {
         $bill = Bill::where('user_id', Auth::id())->findOrFail($id);
+
+        if ($bill->status !== 'Approved') {
+            return response()->json([
+                'message' => 'This bill must be approved before recording a payment.',
+            ], 422);
+        }
 
         $data = $request->validate([
             'amount' => 'required|numeric|min:0.01',
@@ -326,6 +370,24 @@ class BillController extends Controller
         ]);
 
         return response()->json($bill);
+    }
+
+    /**
+     * Streams a Bill's attachment back for viewing (inline) or downloading
+     * (?download=1) — mirrors VendorController::downloadFile /
+     * PurchaseOrderDocumentController::download.
+     */
+    public function downloadAttachment(Request $request, $id)
+    {
+        $bill = Bill::where('user_id', Auth::id())->findOrFail($id);
+
+        if (!$bill->attachment_path || !Storage::exists($bill->attachment_path)) {
+            abort(404, 'No attachment found for this bill');
+        }
+
+        return $request->boolean('download')
+            ? Storage::download($bill->attachment_path, $bill->attachment_name)
+            : Storage::response($bill->attachment_path, $bill->attachment_name);
     }
 
     public function destroy($id)

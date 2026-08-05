@@ -266,6 +266,7 @@ Route::get('/batches', [ItemBatchController::class, 'index']);
 Route::post('/batches', [ItemBatchController::class, 'store']);
 Route::put('/batches/by-number/{batchNumber}', [ItemBatchController::class, 'updateGroup']);
 Route::delete('/batches/by-number/{batchNumber}', [ItemBatchController::class, 'destroyGroup']);
+Route::get('/batches/by-number/{batchNumber}/history', [ItemBatchController::class, 'history']);
 Route::delete('/batches/{id}', [ItemBatchController::class, 'destroy']);
 
 Route::get('/serial-numbers', [ItemSerialController::class, 'index']);
@@ -335,11 +336,11 @@ Route::post('/purchase-order-taxes', [PurchaseOrderTaxController::class,'store']
 Route::get('/purchase-orders/by-number/{po_number}', [PurchaseOrderController::class, 'showByNumber']);
 Route::get('/purchase-orders/{id}/billable-items', [PurchaseOrderController::class, 'billableItems']);
 Route::post('/purchase-orders/recalculate-status', [PurchaseOrderController::class, 'recalculateStatus']);
-Route::post('/purchase-orders/{id}/mark-as-sent', [PurchaseOrderController::class, 'markAsSent']);
 Route::post('/purchase-orders/{id}/send', [PurchaseOrderController::class, 'sendPO']);
 
 Route::patch('/purchase_orders/{po_number}', [PurchaseOrderController::class, 'updateStatus']);
 Route::post('/generate-po-pdf', [PurchaseOrderController::class, 'generatePDF']);
+Route::get('/purchase-orders/{id}/export-pdf', [PurchaseOrderController::class, 'exportPDF']);
 Route::get('/purchase-order-lines', [PurchaseOrderLineController::class, 'index']);
 // routes/api.php
 Route::put('/purchase-orders/{id}', [PurchaseOrderController::class, 'update']);
@@ -363,6 +364,7 @@ Route::delete('/purchase-order-lines/by-po/{po_id}', [PurchaseOrderLineControlle
 // Reference document attachments
 Route::get('/purchase-order-documents', [PurchaseOrderDocumentController::class, 'index']);
 Route::post('/purchase-order-documents', [PurchaseOrderDocumentController::class, 'store']);
+Route::get('/purchase-order-documents/{id}/download', [PurchaseOrderDocumentController::class, 'download']);
 Route::delete('/purchase-order-documents/{id}', [PurchaseOrderDocumentController::class, 'destroy']);
 
 // Bills (Convert to Bill from a Purchase Order)
@@ -371,8 +373,11 @@ Route::post('/bills', [BillController::class, 'store']);
 Route::get('/bills/{id}', [BillController::class, 'show']);
 Route::put('/bills/{id}', [BillController::class, 'update']);
 Route::delete('/bills/{id}', [BillController::class, 'destroy']);
+Route::post('/bills/{id}/approve', [BillController::class, 'approve']);
+Route::post('/bills/{id}/reject', [BillController::class, 'reject']);
 Route::post('/bills/{id}/payments', [BillController::class, 'recordPayment']);
 Route::post('/bills/{id}/attachment', [BillController::class, 'uploadAttachment']);
+Route::get('/bills/{id}/attachment/download', [BillController::class, 'downloadAttachment']);
 Route::post('/generate-bill-pdf', [BillController::class, 'generatePDF']);
 
 Route::get('/grn/check', [GRNController::class, 'check']);

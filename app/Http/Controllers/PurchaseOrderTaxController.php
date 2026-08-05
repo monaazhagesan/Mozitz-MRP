@@ -8,6 +8,12 @@ use Illuminate\Http\Request;
 class PurchaseOrderTaxController extends Controller
 {
      public function store(Request $request) {
+    $request->validate([
+        'taxes' => 'required|array',
+        'taxes.*.po_id' => 'required|string|exists:purchase_orders,id',
+        'taxes.*.line_num' => 'required|integer',
+    ]);
+
     $taxes = $request->input('taxes', []); // default empty array
 
     foreach ($taxes as $tax) {

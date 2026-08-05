@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Models\Vendor;
 use App\Mail\PurchaseOrderMail;
 use App\Services\PurchaseOrderStatusService;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB; // ✅ Add this import
 use Illuminate\Support\Facades\Auth;
@@ -97,6 +98,7 @@ class PurchaseOrderController extends Controller
 
         return response()->json([
             'allow_billing_without_grn' => $allowWithoutGrn,
+            'currency' => $po->currency ?: 'INR',
             'items' => $items,
         ]);
     }
@@ -181,7 +183,7 @@ class PurchaseOrderController extends Controller
 public function updateStatus(Request $request, $id)
 {
     $request->validate([
-        'status' => 'required|in:Approved,Cancel,Partial,Completed',
+        'status' => 'required|in:Awaiting to Send,Sent,Cancel,Partial,Completed',
     ]);
 
     $po = PurchaseOrder::with('lines')
@@ -284,39 +286,49 @@ public function generatePDF(Request $request)
     return response()->json(['html' => $html]);
 }
 
-// Blocks send/mark-as-sent while a PO hasn't been approved yet or has
-// been cancelled — mirrors Invoice's approval_status gate, mapped onto
-// PurchaseOrder's flat status field (no separate approval_status here).
+/**
+ * A real downloadable .pdf file, as opposed to generatePDF() above (which
+ * returns HTML for the browser's own print-to-PDF). Reuses the exact
+ * rendering call already proven in PurchaseOrderMail — same Blade view,
+ * same received-quantity enrichment — so this is pixel-identical to the
+ * emailed/browser-printed copies, just delivered as an attachment.
+ */
+public function exportPDF($id)
+{
+    $po = PurchaseOrder::with(['lines'])
+        ->where('user_id', Auth::id())
+        ->findOrFail($id);
+
+    $company = User::find($po->user_id);
+
+    $grnIds = GRN::where('po_number', $po->po_number)->pluck('id');
+    $receivedByItem = GRNItem::whereIn('grn_id', $grnIds)
+        ->get()
+        ->groupBy('item_code')
+        ->map(fn ($items) => (float) $items->sum('accepted_quantity'));
+
+    $po->lines->each(function ($line) use ($receivedByItem) {
+        $line->received_quantity = (float) ($receivedByItem[$line->item_code] ?? 0);
+    });
+
+    $pdf = Pdf::loadView('pdf.purchase-order', compact('po', 'company'));
+
+    return $pdf->download("{$po->po_number}.pdf");
+}
+
+// Blocks Send PO while a PO hasn't been approved yet or has been
+// cancelled or already sent. "Approved" is accepted alongside "Awaiting
+// to Send" as a backward-compatible synonym for rows that were approved
+// before this status rename shipped.
 private function blockIfPoNotSendable(PurchaseOrder $po)
 {
-    if ($po->status === 'Awaiting Approval') {
-        return response()->json(['message' => 'Only an Approved purchase order can be sent.'], 422);
-    }
-    if ($po->status === 'Cancel') {
-        return response()->json(['message' => 'This purchase order has been cancelled and cannot be sent.'], 422);
+    if (!in_array($po->status, ['Awaiting to Send', 'Approved'])) {
+        return response()->json(['message' => 'Only an approved purchase order can be sent.'], 422);
     }
     if ($po->sent_at !== null) {
         return response()->json(['message' => 'This purchase order has already been sent.'], 422);
     }
     return null;
-}
-
-public function markAsSent($id)
-{
-    $po = PurchaseOrder::where('user_id', Auth::id())->findOrFail($id);
-
-    if ($blocked = $this->blockIfPoNotSendable($po)) {
-        return $blocked;
-    }
-
-    // Atomic claim (see InvoiceController::sendInvoice() for why) so a
-    // double-click can't race past the sent_at check.
-    $claimed = PurchaseOrder::where('id', $id)->where('user_id', Auth::id())->whereNull('sent_at')->update(['sent_at' => now()]);
-    if (!$claimed) {
-        return response()->json(['message' => 'This purchase order has already been sent.'], 422);
-    }
-
-    return response()->json($po->fresh(['lines']));
 }
 
 public function sendPO($id)
@@ -336,7 +348,7 @@ public function sendPO($id)
 
     if (!$vendor || empty($vendor->email)) {
         return response()->json([
-            'message' => 'No email on file for this vendor. Add one in Vendor Master, or use Mark As Sent instead.',
+            'message' => 'No email on file for this vendor. Add one in Vendor Master before sending this purchase order.',
         ], 422);
     }
 
@@ -353,6 +365,12 @@ public function sendPO($id)
         PurchaseOrder::where('id', $id)->update(['sent_at' => null]);
         return response()->json(['message' => 'Failed to send email: ' . $e->getMessage()], 500);
     }
+
+    // Send PO is the one action that advances a PO out of "Awaiting to
+    // Send" — the status itself now records that, rather than only the
+    // separate sent_at timestamp.
+    $po->status = 'Sent';
+    $po->save();
 
     return response()->json($po->fresh(['lines']));
 }

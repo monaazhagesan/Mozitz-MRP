@@ -34,6 +34,7 @@ import Barcode from "./pages/Barcode";
 import InventoryApprovals from "./pages/InventoryApprovals";
 import ImportTally from "./pages/ImportTally";*/
 import POApproval from "./pages/POApproval";
+import BillApproval from "./pages/BillApproval";
 import InvoiceApproval from "./pages/InvoiceApproval";
 import BomApproval from "./pages/BomApproval";
 import GRN from "./pages/GRN";
@@ -84,6 +85,7 @@ const App = () => (
             <Route path="/purchase/e-auction" element={<ProtectedRoute><EAuction /></ProtectedRoute>} />
             <Route path="/inventory-location" element={<ProtectedRoute><InventoryLocation /></ProtectedRoute>} />
             <Route path="/approvals/po-approval" element={<ProtectedRoute><POApproval /></ProtectedRoute>} />
+            <Route path="/approvals/bill-approval" element={<ProtectedRoute><BillApproval /></ProtectedRoute>} />
             <Route path="/approvals/invoice-approval" element={<ProtectedRoute><InvoiceApproval /></ProtectedRoute>} />
             <Route path="/approvals/bom-approval" element={<ProtectedRoute><BomApproval /></ProtectedRoute>} />
        {/*      <Route path="/approvals/inventory-approvals" element={<ProtectedRoute><InventoryApprovals /></ProtectedRoute>} />

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\PurchaseOrderDocument;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 
 class PurchaseOrderDocumentController extends Controller
@@ -44,6 +45,30 @@ class PurchaseOrderDocumentController extends Controller
         ]);
 
         return response()->json($document, 201);
+    }
+
+    /**
+     * Streams a previously-uploaded PO document back for viewing (inline)
+     * or downloading (?download=1) — mirrors VendorController::downloadFile.
+     * Authorized by checking the document's parent PO belongs to the
+     * requesting user, since PurchaseOrderDocument itself carries no
+     * user_id.
+     */
+    public function download(Request $request, $id)
+    {
+        $document = PurchaseOrderDocument::with('purchaseOrder')->findOrFail($id);
+
+        if (!$document->purchaseOrder || $document->purchaseOrder->user_id !== Auth::id()) {
+            abort(404, 'Document not found');
+        }
+
+        if (!Storage::exists($document->file_path)) {
+            abort(404, 'File not found');
+        }
+
+        return $request->boolean('download')
+            ? Storage::download($document->file_path, $document->file_name)
+            : Storage::response($document->file_path, $document->file_name);
     }
 
     public function destroy($id)

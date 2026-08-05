@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(& \"C:\\\\xampp\\\\mysql\\\\bin\\\\mysql_install_db.exe\" --datadir=\"C:\\\\xampp\\\\mysql-mrp\\\\data\" --basedir=\"C:\\\\xampp\\\\mysql\" --auth-root-authentication-method=normal 2>&1)",
+      "Bash(\"/c/xampp/mysql/bin/mysql.exe\" -u root ware-house -e \"SELECT bh.item_code, bh.item_name, bh.id AS bom_id, bc.id AS comp_id, bc.component, bc.quantity FROM bom_headers bh LEFT JOIN bom_components bc ON bc.bom_id = bh.id WHERE bh.id = '03aeda7c-cf3b-4f18-9c37-99d7410415be';\")",
+      "Bash(\"/c/xampp/mysql/bin/mysql.exe\" -u root ware-house -e \"SELECT id, item_code, item_name, item_type FROM inventory_stock WHERE item_name LIKE '%coubling%' OR item_code LIKE 'PRD%' ORDER BY id DESC LIMIT 5;\")"
+    ]
+  }
+}

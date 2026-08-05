@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\InventoryStock;
 use App\Models\ItemBatch;
+use App\Models\ItemBatchTransaction;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -69,11 +70,15 @@ class ItemBatchController extends Controller
 
         $stats = [
             'total_batches' => $batches->count(),
+            // "Active" means still has stock to draw from — a batch that's
+            // been fully consumed (quantity 0) stays in the list for
+            // history/traceability but isn't meaningfully "active" anymore,
+            // regardless of its expiration date.
             'active_batches' => $batches->filter(function (ItemBatch $b) use ($today) {
-                return !$b->expiration_date || $b->expiration_date->gte($today);
+                return (float) $b->quantity > 0 && (!$b->expiration_date || $b->expiration_date->gte($today));
             })->count(),
             'expiring_soon' => $batches->filter(function (ItemBatch $b) use ($today) {
-                return $b->expiration_date && $b->expiration_date->between($today, $today->copy()->addDays(30));
+                return (float) $b->quantity > 0 && $b->expiration_date && $b->expiration_date->between($today, $today->copy()->addDays(30));
             })->count(),
             'total_stock' => (float) $items->sum('quantity_on_hand'),
         ];
@@ -207,6 +212,23 @@ class ItemBatchController extends Controller
             ->delete();
 
         return response()->json(['message' => 'Batch item deleted successfully']);
+    }
+
+    /**
+     * Every receive/consume BatchStockService has ever recorded for a
+     * batch_number (across every item_code sharing that group), newest
+     * first — the audit trail the View panel shows. Recorded quantities
+     * are already signed (+receive / -consume), so this doubles as a
+     * running ledger via balance_after.
+     */
+    public function history($batchNumber)
+    {
+        $transactions = ItemBatchTransaction::where('user_id', auth()->id())
+            ->where('batch_number', $batchNumber)
+            ->orderByDesc('created_at')
+            ->get();
+
+        return response()->json(['transactions' => $transactions]);
     }
 
     /**

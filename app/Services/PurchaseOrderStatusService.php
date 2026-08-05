@@ -93,13 +93,17 @@ class PurchaseOrderStatusService
     }
 
     /**
-     * Recalculate Approved/Partial/Completed purely from received vs
-     * ordered quantity on each line. Leaves Awaiting Approval / Cancel
-     * untouched — those don't transition based on receipts.
+     * Recalculate Sent/Partial/Completed purely from received vs ordered
+     * quantity on each line. Leaves Awaiting Approval / Awaiting to Send /
+     * Cancel untouched — those don't transition based on receipts. "Sent"
+     * is the qualifying pre-receipt state under the current workflow
+     * (Awaiting Approval -> Awaiting to Send -> Sent -> Partial ->
+     * Completed); "Approved" is still accepted here too as a
+     * backward-compatible synonym for rows written before this rename.
      */
     public static function recalculateStatus(PurchaseOrder $po, ?Collection $lines = null): PurchaseOrder
     {
-        if (!in_array($po->status, ['Approved', 'Partial', 'Completed'])) {
+        if (!in_array($po->status, ['Sent', 'Approved', 'Partial', 'Completed'])) {
             return $po;
         }
 

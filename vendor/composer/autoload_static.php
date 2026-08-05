@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
+class ComposerStaticInit5807aa81032e69cfb9ab4c2bddc3f35e
 {
     public static $files = array (
         '6e3fae29631ef280660b3cdad06f25a8' => __DIR__ . '/..' . '/symfony/deprecation-contracts/function.php',
@@ -684,6 +684,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Console\\Kernel' => __DIR__ . '/../..' . '/app/Console/Kernel.php',
         'App\\Exceptions\\Handler' => __DIR__ . '/../..' . '/app/Exceptions/Handler.php',
         'App\\Http\\Controllers\\AuthController' => __DIR__ . '/../..' . '/app/Http/Controllers/AuthController.php',
+        'App\\Http\\Controllers\\BillController' => __DIR__ . '/../..' . '/app/Http/Controllers/BillController.php',
         'App\\Http\\Controllers\\BomComponentController' => __DIR__ . '/../..' . '/app/Http/Controllers/BomComponentController.php',
         'App\\Http\\Controllers\\BomDeletionLogController' => __DIR__ . '/../..' . '/app/Http/Controllers/BomDeletionLogController.php',
         'App\\Http\\Controllers\\BomHeaderController' => __DIR__ . '/../..' . '/app/Http/Controllers/BomHeaderController.php',
@@ -695,6 +696,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Http\\Controllers\\CreditNoteItemController' => __DIR__ . '/../..' . '/app/Http/Controllers/CreditNoteItemController.php',
         'App\\Http\\Controllers\\CustomerController' => __DIR__ . '/../..' . '/app/Http/Controllers/CustomerController.php',
         'App\\Http\\Controllers\\DefaultLocationController' => __DIR__ . '/../..' . '/app/Http/Controllers/DefaultLocationController.php',
+        'App\\Http\\Controllers\\DeliveryChallanController' => __DIR__ . '/../..' . '/app/Http/Controllers/DeliveryChallanController.php',
         'App\\Http\\Controllers\\DepartmentController' => __DIR__ . '/../..' . '/app/Http/Controllers/DepartmentController.php',
         'App\\Http\\Controllers\\GRNController' => __DIR__ . '/../..' . '/app/Http/Controllers/GRNController.php',
         'App\\Http\\Controllers\\GRNItemController' => __DIR__ . '/../..' . '/app/Http/Controllers/GRNItemController.php',
@@ -711,6 +713,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Http\\Controllers\\LocationController' => __DIR__ . '/../..' . '/app/Http/Controllers/LocationController.php',
         'App\\Http\\Controllers\\MaterialIssueController' => __DIR__ . '/../..' . '/app/Http/Controllers/MaterialIssueController.php',
         'App\\Http\\Controllers\\MoveTransactionController' => __DIR__ . '/../..' . '/app/Http/Controllers/MoveTransactionController.php',
+        'App\\Http\\Controllers\\OnboardingController' => __DIR__ . '/../..' . '/app/Http/Controllers/OnboardingController.php',
         'App\\Http\\Controllers\\OperationController' => __DIR__ . '/../..' . '/app/Http/Controllers/OperationController.php',
         'App\\Http\\Controllers\\OperatorController' => __DIR__ . '/../..' . '/app/Http/Controllers/OperatorController.php',
         'App\\Http\\Controllers\\OrderController' => __DIR__ . '/../..' . '/app/Http/Controllers/OrderController.php',
@@ -720,6 +723,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Http\\Controllers\\PoReturnController' => __DIR__ . '/../..' . '/app/Http/Controllers/PoReturnController.php',
         'App\\Http\\Controllers\\PoReturnItemController' => __DIR__ . '/../..' . '/app/Http/Controllers/PoReturnItemController.php',
         'App\\Http\\Controllers\\PurchaseOrderController' => __DIR__ . '/../..' . '/app/Http/Controllers/PurchaseOrderController.php',
+        'App\\Http\\Controllers\\PurchaseOrderDocumentController' => __DIR__ . '/../..' . '/app/Http/Controllers/PurchaseOrderDocumentController.php',
         'App\\Http\\Controllers\\PurchaseOrderItemController' => __DIR__ . '/../..' . '/app/Http/Controllers/PurchaseOrderItemController.php',
         'App\\Http\\Controllers\\PurchaseOrderLineController' => __DIR__ . '/../..' . '/app/Http/Controllers/PurchaseOrderLineController.php',
         'App\\Http\\Controllers\\PurchaseOrderShipmentController' => __DIR__ . '/../..' . '/app/Http/Controllers/PurchaseOrderShipmentController.php',
@@ -738,6 +742,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Http\\Controllers\\StocktakeController' => __DIR__ . '/../..' . '/app/Http/Controllers/StocktakeController.php',
         'App\\Http\\Controllers\\StorageBinController' => __DIR__ . '/../..' . '/app/Http/Controllers/StorageBinController.php',
         'App\\Http\\Controllers\\SupplierPayableController' => __DIR__ . '/../..' . '/app/Http/Controllers/SupplierPayableController.php',
+        'App\\Http\\Controllers\\TaxRateController' => __DIR__ . '/../..' . '/app/Http/Controllers/TaxRateController.php',
         'App\\Http\\Controllers\\TeamController' => __DIR__ . '/../..' . '/app/Http/Controllers/TeamController.php',
         'App\\Http\\Controllers\\UploadController' => __DIR__ . '/../..' . '/app/Http/Controllers/UploadController.php',
         'App\\Http\\Controllers\\VendorController' => __DIR__ . '/../..' . '/app/Http/Controllers/VendorController.php',
@@ -754,11 +759,16 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Http\\Middleware\\TrustProxies' => __DIR__ . '/../..' . '/app/Http/Middleware/TrustProxies.php',
         'App\\Http\\Middleware\\ValidateSignature' => __DIR__ . '/../..' . '/app/Http/Middleware/ValidateSignature.php',
         'App\\Http\\Middleware\\VerifyCsrfToken' => __DIR__ . '/../..' . '/app/Http/Middleware/VerifyCsrfToken.php',
+        'App\\Mail\\InvoiceMail' => __DIR__ . '/../..' . '/app/Mail/InvoiceMail.php',
         'App\\Mail\\OrderStatusUpdated' => __DIR__ . '/../..' . '/app/Mail/OrderStatusUpdated.php',
+        'App\\Mail\\PurchaseOrderMail' => __DIR__ . '/../..' . '/app/Mail/PurchaseOrderMail.php',
         'App\\Mail\\RFQMail' => __DIR__ . '/../..' . '/app/Mail/RFQMail.php',
         'App\\Mail\\ShipmentDeliveredMail' => __DIR__ . '/../..' . '/app/Mail/ShipmentDeliveredMail.php',
         'App\\Mail\\ShipmentShippedMail' => __DIR__ . '/../..' . '/app/Mail/ShipmentShippedMail.php',
         'App\\Mail\\UserResetPasswordMail' => __DIR__ . '/../..' . '/app/Mail/UserResetPasswordMail.php',
+        'App\\Models\\Bill' => __DIR__ . '/../..' . '/app/Models/Bill.php',
+        'App\\Models\\BillLine' => __DIR__ . '/../..' . '/app/Models/BillLine.php',
+        'App\\Models\\BillPayment' => __DIR__ . '/../..' . '/app/Models/BillPayment.php',
         'App\\Models\\BomComponent' => __DIR__ . '/../..' . '/app/Models/BomComponent.php',
         'App\\Models\\BomDeletionLog' => __DIR__ . '/../..' . '/app/Models/BomDeletionLog.php',
         'App\\Models\\BomHeader' => __DIR__ . '/../..' . '/app/Models/BomHeader.php',
@@ -769,6 +779,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Models\\CreditNote' => __DIR__ . '/../..' . '/app/Models/CreditNote.php',
         'App\\Models\\CreditNoteItem' => __DIR__ . '/../..' . '/app/Models/CreditNoteItem.php',
         'App\\Models\\Customer' => __DIR__ . '/../..' . '/app/Models/Customer.php',
+        'App\\Models\\DeliveryChallan' => __DIR__ . '/../..' . '/app/Models/DeliveryChallan.php',
         'App\\Models\\Department' => __DIR__ . '/../..' . '/app/Models/Department.php',
         'App\\Models\\GRN' => __DIR__ . '/../..' . '/app/Models/GRN.php',
         'App\\Models\\GRNItem' => __DIR__ . '/../..' . '/app/Models/GRNItem.php',
@@ -776,6 +787,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Models\\Invoice' => __DIR__ . '/../..' . '/app/Models/Invoice.php',
         'App\\Models\\InvoiceItem' => __DIR__ . '/../..' . '/app/Models/InvoiceItem.php',
         'App\\Models\\ItemBatch' => __DIR__ . '/../..' . '/app/Models/ItemBatch.php',
+        'App\\Models\\ItemBatchTransaction' => __DIR__ . '/../..' . '/app/Models/ItemBatchTransaction.php',
         'App\\Models\\ItemDemand' => __DIR__ . '/../..' . '/app/Models/ItemDemand.php',
         'App\\Models\\ItemSerial' => __DIR__ . '/../..' . '/app/Models/ItemSerial.php',
         'App\\Models\\Job' => __DIR__ . '/../..' . '/app/Models/Job.php',
@@ -802,6 +814,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Models\\PoReturn' => __DIR__ . '/../..' . '/app/Models/PoReturn.php',
         'App\\Models\\PoReturnItem' => __DIR__ . '/../..' . '/app/Models/PoReturnItem.php',
         'App\\Models\\PurchaseOrder' => __DIR__ . '/../..' . '/app/Models/PurchaseOrder.php',
+        'App\\Models\\PurchaseOrderDocument' => __DIR__ . '/../..' . '/app/Models/PurchaseOrderDocument.php',
         'App\\Models\\PurchaseOrderItem' => __DIR__ . '/../..' . '/app/Models/PurchaseOrderItem.php',
         'App\\Models\\PurchaseOrderLine' => __DIR__ . '/../..' . '/app/Models/PurchaseOrderLine.php',
         'App\\Models\\PurchaseOrderShipment' => __DIR__ . '/../..' . '/app/Models/PurchaseOrderShipment.php',
@@ -823,6 +836,7 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Models\\Stocktake' => __DIR__ . '/../..' . '/app/Models/Stocktake.php',
         'App\\Models\\StorageBin' => __DIR__ . '/../..' . '/app/Models/StorageBin.php',
         'App\\Models\\SupplierPayable' => __DIR__ . '/../..' . '/app/Models/SupplierPayable.php',
+        'App\\Models\\TaxRate' => __DIR__ . '/../..' . '/app/Models/TaxRate.php',
         'App\\Models\\User' => __DIR__ . '/../..' . '/app/Models/User.php',
         'App\\Models\\UserPermissionOverride' => __DIR__ . '/../..' . '/app/Models/UserPermissionOverride.php',
         'App\\Models\\Vendor' => __DIR__ . '/../..' . '/app/Models/Vendor.php',
@@ -833,6 +847,11 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
         'App\\Providers\\BroadcastServiceProvider' => __DIR__ . '/../..' . '/app/Providers/BroadcastServiceProvider.php',
         'App\\Providers\\EventServiceProvider' => __DIR__ . '/../..' . '/app/Providers/EventServiceProvider.php',
         'App\\Providers\\RouteServiceProvider' => __DIR__ . '/../..' . '/app/Providers/RouteServiceProvider.php',
+        'App\\Services\\BatchStockService' => __DIR__ . '/../..' . '/app/Services/BatchStockService.php',
+        'App\\Services\\ItemMasterImportService' => __DIR__ . '/../..' . '/app/Services/ItemMasterImportService.php',
+        'App\\Services\\JobProductionSyncService' => __DIR__ . '/../..' . '/app/Services/JobProductionSyncService.php',
+        'App\\Services\\OrderProductionPlanService' => __DIR__ . '/../..' . '/app/Services/OrderProductionPlanService.php',
+        'App\\Services\\PurchaseOrderStatusService' => __DIR__ . '/../..' . '/app/Services/PurchaseOrderStatusService.php',
         'Attribute' => __DIR__ . '/..' . '/symfony/polyfill-php80/Resources/stubs/Attribute.php',
         'Barryvdh\\DomPDF\\Facade\\Pdf' => __DIR__ . '/..' . '/barryvdh/laravel-dompdf/src/Facade/Pdf.php',
         'Barryvdh\\DomPDF\\PDF' => __DIR__ . '/..' . '/barryvdh/laravel-dompdf/src/PDF.php',
@@ -7710,9 +7729,9 @@ class ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit60abae44b7c8b0f5ae03b11a07d2479c::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit5807aa81032e69cfb9ab4c2bddc3f35e::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit5807aa81032e69cfb9ab4c2bddc3f35e::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit5807aa81032e69cfb9ab4c2bddc3f35e::$classMap;
 
         }, null, ClassLoader::class);
     }

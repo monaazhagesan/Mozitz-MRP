@@ -7,6 +7,7 @@ import {
   Eye,
   Trash2,
   CheckCircle2,
+  XCircle,
   Paperclip,
   Receipt,
   Wallet,
@@ -66,6 +67,15 @@ const approvalStatusBadge = (status: string) => {
       return <Badge variant="outline">Draft</Badge>;
   }
 };
+
+// Same code->symbol pairs as the `currencies` list in PurchaseOrders.tsx —
+// duplicated here rather than shared, matching this codebase's convention
+// of per-page constants over cross-file shared lists.
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  INR: "₹", USD: "$", EUR: "€", GBP: "£", JPY: "¥", CNY: "¥", AUD: "A$",
+  CAD: "C$", CHF: "CHF", HKD: "HK$", SGD: "S$", AED: "د.إ", SAR: "﷼",
+};
+const currencySymbol = (code?: string | null) => (code && CURRENCY_SYMBOLS[code]) || "₹";
 
 const Bills = () => {
   const { toast } = useToast();
@@ -183,13 +193,28 @@ const Bills = () => {
 
   const handleApprove = async (bill: any) => {
     try {
-      const res = await axios.put(`/api/bills/${bill.id}`, { status: "Approved" });
+      const res = await axios.post(`/api/bills/${bill.id}/approve`);
       setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...res.data } : b)));
       toast({ title: "Bill Approved", description: `${bill.bill_number} is now approved.` });
     } catch (error: any) {
       toast({
         title: "Error",
         description: error.response?.data?.message || "Failed to approve bill",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleReject = async (bill: any) => {
+    if (!window.confirm(`Reject bill ${bill.bill_number}? This cannot be undone.`)) return;
+    try {
+      const res = await axios.post(`/api/bills/${bill.id}/reject`);
+      setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...res.data } : b)));
+      toast({ title: "Bill Rejected", description: `${bill.bill_number} has been voided.` });
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.response?.data?.message || "Failed to reject bill",
         variant: "destructive",
       });
     }
@@ -383,19 +408,30 @@ const Bills = () => {
                       <TableCell>{bill.vendor}</TableCell>
                       <TableCell className="text-sm">{bill.bill_date ? new Date(bill.bill_date).toLocaleDateString() : "-"}</TableCell>
                       <TableCell className="text-sm">{bill.due_date ? new Date(bill.due_date).toLocaleDateString() : "-"}</TableCell>
-                      <TableCell className="text-right">₹{Number(bill.total || 0).toFixed(2)}</TableCell>
-                      <TableCell className="text-right font-medium">₹{Number(bill.balance_due || 0).toFixed(2)}</TableCell>
+                      <TableCell className="text-right">{currencySymbol(bill.currency)}{Number(bill.total || 0).toFixed(2)}</TableCell>
+                      <TableCell className="text-right font-medium">{currencySymbol(bill.currency)}{Number(bill.balance_due || 0).toFixed(2)}</TableCell>
                       <TableCell>{paymentStatusBadge(bill.payment_status)}</TableCell>
                       <TableCell>{approvalStatusBadge(bill.status)}</TableCell>
                       <TableCell className="text-right">
                         <div className="flex gap-1 justify-end">
                           {bill.status === "Draft" && (
-                            <Button variant="ghost" size="sm" onClick={() => handleApprove(bill)} title="Approve">
-                              <CheckCircle2 className="h-4 w-4" />
-                            </Button>
+                            <>
+                              <Button variant="ghost" size="sm" onClick={() => handleApprove(bill)} title="Approve">
+                                <CheckCircle2 className="h-4 w-4" />
+                              </Button>
+                              <Button variant="ghost" size="sm" onClick={() => handleReject(bill)} title="Reject">
+                                <XCircle className="h-4 w-4 text-destructive" />
+                              </Button>
+                            </>
                           )}
                           {bill.payment_status !== "Paid" && bill.status !== "Void" && (
-                            <Button variant="ghost" size="sm" onClick={() => openPaymentDialog(bill)} title="Record Payment">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => openPaymentDialog(bill)}
+                              disabled={bill.status !== "Approved"}
+                              title={bill.status !== "Approved" ? "Approve this bill before recording a payment" : "Record Payment"}
+                            >
                               <Wallet className="h-4 w-4" />
                             </Button>
                           )}
@@ -479,8 +515,8 @@ const Bills = () => {
                                 <div className="text-xs text-muted-foreground">{line.description}</div>
                               </TableCell>
                               <TableCell className="text-right">{line.quantity} {line.uom}</TableCell>
-                              <TableCell className="text-right">₹{Number(line.unit_price || 0).toFixed(2)}</TableCell>
-                              <TableCell className="text-right font-medium">₹{Number(line.total || 0).toFixed(2)}</TableCell>
+                              <TableCell className="text-right">{currencySymbol(selectedBill.currency)}{Number(line.unit_price || 0).toFixed(2)}</TableCell>
+                              <TableCell className="text-right font-medium">{currencySymbol(selectedBill.currency)}{Number(line.total || 0).toFixed(2)}</TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
@@ -490,11 +526,11 @@ const Bills = () => {
 
                   <div className="flex justify-end">
                     <div className="w-64 space-y-2 text-sm">
-                      <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>₹{Number(selectedBill.subtotal || 0).toFixed(2)}</span></div>
-                      <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span>₹{Number(selectedBill.tax || 0).toFixed(2)}</span></div>
-                      <div className="flex justify-between font-bold border-t pt-2"><span>Total</span><span>₹{Number(selectedBill.total || 0).toFixed(2)}</span></div>
-                      <div className="flex justify-between text-success"><span>Paid</span><span>₹{Number(selectedBill.amount_paid || 0).toFixed(2)}</span></div>
-                      <div className="flex justify-between font-medium"><span>Balance Due</span><span>₹{Number(selectedBill.balance_due || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{currencySymbol(selectedBill.currency)}{Number(selectedBill.subtotal || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span>{currencySymbol(selectedBill.currency)}{Number(selectedBill.tax || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between font-bold border-t pt-2"><span>Total</span><span>{currencySymbol(selectedBill.currency)}{Number(selectedBill.total || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between text-success"><span>Paid</span><span>{currencySymbol(selectedBill.currency)}{Number(selectedBill.amount_paid || 0).toFixed(2)}</span></div>
+                      <div className="flex justify-between font-medium"><span>Balance Due</span><span>{currencySymbol(selectedBill.currency)}{Number(selectedBill.balance_due || 0).toFixed(2)}</span></div>
                     </div>
                   </div>
 
@@ -507,7 +543,7 @@ const Bills = () => {
                         {selectedBill.payments.map((p: any) => (
                           <div key={p.id} className="flex items-center justify-between px-4 py-2 text-sm">
                             <div>
-                              <span className="font-medium">₹{Number(p.amount).toFixed(2)}</span>
+                              <span className="font-medium">{currencySymbol(selectedBill.currency)}{Number(p.amount).toFixed(2)}</span>
                               <span className="text-muted-foreground"> — {p.payment_date ? new Date(p.payment_date).toLocaleDateString() : ""}</span>
                               {p.method && <span className="text-muted-foreground"> ({p.method})</span>}
                             </div>
@@ -564,7 +600,7 @@ const Bills = () => {
                 Record Payment
               </DialogTitle>
               <DialogDescription>
-                {selectedBill && `${selectedBill.bill_number} — Balance due ₹${Number(selectedBill.balance_due || 0).toFixed(2)}`}
+                {selectedBill && `${selectedBill.bill_number} — Balance due ${currencySymbol(selectedBill.currency)}${Number(selectedBill.balance_due || 0).toFixed(2)}`}
               </DialogDescription>
             </DialogHeader>
 

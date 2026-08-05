@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Paperclip, FileText, Receipt, MoreVertical, Ban, Send, Mail, Clock, AlertTriangle, Package, Loader2, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
+import { Search, Plus, Download, Edit, Trash2, Eye, Printer, ShoppingCart, Paperclip, FileText, Receipt, MoreVertical, Ban, Send, Clock, AlertTriangle, Package, Loader2, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 import axios from "axios";
 import {
   Table,
@@ -177,7 +177,7 @@ const [editingPO, setEditingPO] = useState<any>(null);
     operatingUnit: "",
     poNumber: "",
     revision: "0",
-    type: "Standard Purchase Order",
+    type: "Purchase Order",
     supplier: "",
     site: "",
     shipTo: "L1 - LeaseQA",
@@ -431,6 +431,10 @@ const viewPurchaseOrder = async (poNumber: string) => {
         return <Badge className="bg-success/15 text-success border-success/30 hover:bg-success/15">Completed</Badge>;
       case "Partial":
         return <Badge className="bg-warning/15 text-warning border-warning/30 hover:bg-warning/15">Partial</Badge>;
+      case "Sent":
+        return <Badge variant="outline" className="bg-blue-100 text-blue-800 border-blue-200">Sent</Badge>;
+      case "Awaiting to Send":
+        return <Badge variant="outline" className="bg-amber-100 text-amber-800 border-amber-200">Awaiting to Send</Badge>;
       case "Approved":
         return <Badge>Approved</Badge>;
       case "Cancel":
@@ -440,21 +444,6 @@ const viewPurchaseOrder = async (poNumber: string) => {
       default:
         return <Badge variant="secondary">{status}</Badge>;
     }
-  };
-
-  const getSentBadge = (po: { sent_at?: string | null }) => {
-    if (po.sent_at) {
-      return (
-        <Badge variant="outline" className="bg-blue-100 text-blue-800 border-blue-200">
-          Sent
-        </Badge>
-      );
-    }
-    return (
-      <Badge variant="outline" className="bg-gray-100 text-gray-800 border-gray-200">
-        Unsent
-      </Badge>
-    );
   };
 
   const approvalStatusBadge = (status: string) => {
@@ -531,6 +520,33 @@ const viewPurchaseOrder = async (poNumber: string) => {
     });
   }, [purchaseOrders, searchQuery, statusFilter, dateFrom, dateTo, sortField, sortDirection]);
 
+  const handleExportCSV = () => {
+    const csvContent = [
+      ["PO Number", "Vendor", "Type", "Status", "PO Date", "Expected Date", "Currency", "Items", "Total"],
+      ...filteredPOs.map((po: any) => [
+        po.po_number,
+        po.vendor,
+        po.type,
+        po.status,
+        po.po_date || "",
+        po.expected_date || "",
+        po.currency || "INR",
+        po.line_items_count ?? 0,
+        po.total ?? 0,
+      ]),
+    ].map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv" });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "purchase_orders.csv";
+    a.click();
+    window.URL.revokeObjectURL(url);
+
+    toast({ title: "Exported", description: "Purchase orders exported to CSV." });
+  };
+
   const handleSort = (field: PoSortField) => {
     if (sortField === field) {
       setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
@@ -584,6 +600,15 @@ const viewPurchaseOrder = async (poNumber: string) => {
     });
   }
 };
+
+  // A real downloadable .pdf file — distinct from printPDF() above, which
+  // only opens server-rendered HTML in a new tab for the browser's own
+  // print-to-PDF. This hits export-pdf's dompdf-backed response directly.
+  const handleDownloadPDF = (poId: string) => {
+    const a = document.createElement("a");
+    a.href = `/api/purchase-orders/${poId}/export-pdf`;
+    a.click();
+  };
 
   const fetchPoBills = async (poId: string) => {
     try {
@@ -733,15 +758,6 @@ const handleSubmit = async () => {
     return;
   }
 
-  if (!formData.contact || !/^\d{10}$/.test(formData.contact)) {
-    toast({
-      title: "Validation Error",
-      description: "Please enter a valid 10-digit contact number",
-      variant: "destructive",
-    });
-    return;
-  }
-
   const totals = calculateTotals();
 
   try {
@@ -840,7 +856,7 @@ const handleSubmit = async () => {
       const cess = taxConfig.addCess ? (lineSubtotal * taxConfig.cessPercent) / 100 : 0;
 
       return {
-        po_id: poData.id,
+        po_id: poId,
         line_num: index + 1,
         tax_type: taxConfig.taxType || "None",
         place_of_supply: taxConfig.taxType === "GST (India)" ? taxConfig.placeOfSupply : null,
@@ -898,7 +914,7 @@ const handleSubmit = async () => {
       operatingUnit: "",
       poNumber: `PO-${Date.now().toString().slice(-6)}`,
       revision: "0",
-      type: "Standard Purchase Order",
+      type: "Purchase Order",
       supplier: "",
       site: "",
       shipTo: "L1 - LeaseQA",
@@ -1070,25 +1086,17 @@ const handleDeletePO = async (po: any) => {
   }
 };
 
-const handleMarkAsSentPO = async (po: any) => {
-  try {
-    await axios.post(`/api/purchase-orders/${po.id}/mark-as-sent`);
-    toast({ title: "Purchase order marked as sent" });
-    fetchPurchaseOrders();
-  } catch (error: any) {
-    toast({
-      title: "Error",
-      description: error?.response?.data?.message || "Failed to mark purchase order as sent",
-      variant: "destructive",
-    });
-  }
-};
-
 const handleSendPO = async (po: any) => {
   try {
     await axios.post(`/api/purchase-orders/${po.id}/send`);
     toast({ title: "Purchase order emailed to vendor" });
     fetchPurchaseOrders();
+    // Keep the View dialog in sync if this PO is the one currently open —
+    // otherwise it would keep showing "Awaiting to Send" and the Send PO
+    // button until closed and reopened.
+    if (viewOpen && selectedPO?.po_number === po.po_number) {
+      viewPurchaseOrder(po.po_number);
+    }
   } catch (error: any) {
     toast({
       title: "Error",
@@ -1201,7 +1209,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
             </p>
           </div>
           <div className="flex gap-3">
-            <Button variant="outline">
+            <Button variant="outline" onClick={handleExportCSV}>
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
@@ -1288,11 +1296,8 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                   >
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="Standard Purchase Order">Standard Purchase Order</SelectItem>
-                      <SelectItem value="Blanket Purchase Order">Blanket Purchase Order</SelectItem>
-                      <SelectItem value="Contract Purchase Order">Contract Purchase Order</SelectItem>
                       <SelectItem value="Purchase Order">Purchase Order</SelectItem>
-                      <SelectItem value="Ready for Dispatch">Ready for Dispatch</SelectItem>
+                      <SelectItem value="Request for Quotation (RFQ)">Request for Quotation (RFQ)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -1336,7 +1341,7 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                   <Input
                     value={formData.contact}
                     onChange={(e) => setFormData(prev => ({ ...prev, contact: e.target.value }))}
-                    placeholder="10-digit phone number"
+                    placeholder="Auto-filled from vendor's phone"
                   />
                 </div>
 
@@ -1436,9 +1441,18 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         {lineItems.map((item, index) => (
                           <TableRow key={item.id}>
                             <TableCell>
-                              <Badge variant="outline" className="text-[11px] font-normal whitespace-nowrap">
-                                {item.itemType || "—"}
-                              </Badge>
+                              <Select
+                                value={item.itemType || undefined}
+                                onValueChange={(v) => updateLineItem(item.id, 'itemType', v)}
+                              >
+                                <SelectTrigger className="h-8 w-24 text-xs">
+                                  <SelectValue placeholder="Type" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="Product">Product</SelectItem>
+                                  <SelectItem value="Component">Component</SelectItem>
+                                </SelectContent>
+                              </Select>
                             </TableCell>
                             <TableCell className="text-sm text-muted-foreground">{index + 1}</TableCell>
                             <TableCell className="min-w-[220px]">
@@ -2023,6 +2037,8 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                 <SelectContent>
                   <SelectItem value="all">All Statuses</SelectItem>
                   <SelectItem value="Awaiting Approval">Awaiting Approval</SelectItem>
+                  <SelectItem value="Awaiting to Send">Awaiting to Send</SelectItem>
+                  <SelectItem value="Sent">Sent</SelectItem>
                   <SelectItem value="Approved">Approved</SelectItem>
                   <SelectItem value="Partial">Partial</SelectItem>
                   <SelectItem value="Completed">Completed</SelectItem>
@@ -2131,7 +2147,6 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         <TableCell>
                           <div className="flex flex-wrap gap-1">
                             {getStatusBadge(po.status)}
-                            {getSentBadge(po)}
                           </div>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{po.line_items_count ?? 0}</TableCell>
@@ -2154,19 +2169,21 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                               <DropdownMenuItem onClick={() => handleEdit(po.po_number)}>
                                 <Edit className="h-4 w-4 mr-2" /> Edit
                               </DropdownMenuItem>
-                              {["Approved", "Partial", "Completed"].includes(po.status) && (
-                                <DropdownMenuItem onClick={() => printPDF(po.po_number)}>
-                                  <Printer className="h-4 w-4 mr-2" /> Print PDF
-                                </DropdownMenuItem>
+                              {["Awaiting to Send", "Approved", "Sent", "Partial", "Completed"].includes(po.status) && (
+                                <>
+                                  <DropdownMenuItem onClick={() => printPDF(po.po_number)}>
+                                    <Printer className="h-4 w-4 mr-2" /> Print PDF
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => handleDownloadPDF(po.id)}>
+                                    <Download className="h-4 w-4 mr-2" /> Download PDF
+                                  </DropdownMenuItem>
+                                </>
                               )}
-                              {!po.sent_at && !["Awaiting Approval", "Cancel"].includes(po.status) && (
+                              {["Awaiting to Send", "Approved"].includes(po.status) && !po.sent_at && (
                                 <>
                                   <DropdownMenuSeparator />
                                   <DropdownMenuItem onClick={() => handleSendPO(po)}>
                                     <Send className="h-4 w-4 mr-2" /> Send PO
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => handleMarkAsSentPO(po)}>
-                                    <Mail className="h-4 w-4 mr-2" /> Mark As Sent
                                   </DropdownMenuItem>
                                 </>
                               )}
@@ -2286,7 +2303,8 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                 return <Badge variant="secondary">Pending</Badge>;
               };
 
-              const canConvertToBill = ["Approved", "Partial", "Completed"].includes(selectedPO.status);
+              const canConvertToBill = ["Sent", "Partial", "Completed"].includes(selectedPO.status);
+              const canSend = ["Awaiting to Send", "Approved"].includes(selectedPO.status) && !selectedPO.sent_at;
 
               return (
                 <>
@@ -2316,6 +2334,16 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                         <Printer className="h-4 w-4 mr-2" />
                         PDF / Print
                       </Button>
+                      <Button variant="ghost" size="sm" onClick={() => handleDownloadPDF(selectedPO.id)}>
+                        <Download className="h-4 w-4 mr-2" />
+                        Download PDF
+                      </Button>
+                      {canSend && (
+                        <Button variant="ghost" size="sm" onClick={() => handleSendPO(selectedPO)}>
+                          <Send className="h-4 w-4 mr-2" />
+                          Send PO
+                        </Button>
+                      )}
                       {canConvertToBill && (
                         <Button variant="ghost" size="sm" onClick={() => setCreateBillOpen(true)}>
                           <Receipt className="h-4 w-4 mr-2" />
@@ -2502,7 +2530,12 @@ const handleDeletePersistedDocument = async (documentId: string) => {
         <CreateBillDialog
           open={createBillOpen}
           onOpenChange={setCreateBillOpen}
-          po={selectedPO ? { id: selectedPO.id, po_number: selectedPO.po_number } : null}
+          po={selectedPO ? {
+            id: selectedPO.id,
+            po_number: selectedPO.po_number,
+            currency: selectedPO.currency,
+            currencySymbol: currencies.find((c) => c.code === selectedPO.currency)?.symbol || selectedPO.currency || "₹",
+          } : null}
           onCreated={() => {
             if (selectedPO?.id) fetchPoBills(selectedPO.id);
           }}

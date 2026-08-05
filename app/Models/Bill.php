@@ -26,6 +26,7 @@ class Bill extends Model
         'po_id',
         'po_number',
         'vendor',
+        'currency',
         'bill_date',
         'due_date',
         'status',

@@ -39,7 +39,7 @@ interface BillableItem {
 interface CreateBillDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  po: { id: string; po_number: string } | null;
+  po: { id: string; po_number: string; currency?: string; currencySymbol?: string } | null;
   onCreated: (bill: any) => void;
 }
 
@@ -219,7 +219,7 @@ export default function CreateBillDialog({ open, onOpenChange, po, onCreated }: 
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right">₹{Number(item.unit_price).toFixed(2)}</TableCell>
+                    <TableCell className="text-right">{po?.currencySymbol || '₹'}{Number(item.unit_price).toFixed(2)}</TableCell>
                     <TableCell className="text-right">
                       {item.available_qty} {item.uom}
                     </TableCell>

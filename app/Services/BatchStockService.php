@@ -188,13 +188,17 @@ class BatchStockService
         return $drawn;
     }
 
+    /**
+     * A batch fully consumed down to zero stays as a row (quantity 0)
+     * rather than being deleted — its history (item_batch_transactions)
+     * and identity need to remain visible/traceable (the "Show empty
+     * batches" toggle in the Batches UI depends on this), and a later
+     * receive() against the same batch_number should top it back up
+     * instead of silently creating a duplicate.
+     */
     private static function decrementOrDelete(ItemBatch $batch, float $qty): float
     {
-        $newQty = round((float) $batch->quantity - $qty, 3);
-        if ($newQty <= 0) {
-            $batch->delete();
-            return 0.0;
-        }
+        $newQty = max(0, round((float) $batch->quantity - $qty, 3));
         $batch->quantity = $newQty;
         $batch->save();
         return $newQty;

@@ -8,10 +8,11 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import StatCard from "@/components/StatCard";
 import {
   Plus, X, Package as PackageIcon, AlertTriangle, TrendingDown, Download, FileText, Trash2, Eye, Pencil,
-  PackageSearch, Check, ToggleRight, Truck, Layers, Send, History, ArrowRight,
+  PackageSearch, Check, ToggleRight, Truck, Layers, Send, History, ArrowRight, ArrowUpDown,
   Boxes, CheckCircle2, Warehouse, Wrench, MapPin,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -58,7 +59,58 @@ type Stats = { total_batches: number; active_batches: number; expiring_soon: num
 
 type GroupItem = { item_code: string; item_name: string; quantity: number; expiration_date: string };
 
+type BatchTransaction = {
+  id: string;
+  item_code: string;
+  batch_number: string;
+  transaction_type: string;
+  quantity: number;
+  balance_after: number;
+  reference_type: string | null;
+  reference_number: string | null;
+  created_at: string;
+};
+
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+// Colored icon per reference type, matching each source flow — mirrors the
+// "colored circle per document type" convention (Transfer Order, Invoice,
+// Inventory Adjustment, ...) from the batch history reference UI this
+// section is modeled on.
+const referenceStyle = (referenceType: string | null) => {
+  switch (referenceType) {
+    case "GRN":
+      return { Icon: Truck, bg: "bg-emerald-100", fg: "text-emerald-700" };
+    case "Job":
+      return { Icon: Wrench, bg: "bg-blue-100", fg: "text-blue-700" };
+    default:
+      return { Icon: FileText, bg: "bg-purple-100", fg: "text-purple-700" };
+  }
+};
+
+const HistoryRow = ({ t }: { t: BatchTransaction }) => {
+  const { Icon, bg, fg } = referenceStyle(t.reference_type);
+  return (
+    <div className="flex items-center gap-3 px-3 py-2.5 text-sm">
+      <div className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 ${bg} ${fg}`}>
+        <Icon className="h-4 w-4" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium truncate">
+          {t.reference_type && t.reference_number ? `${t.reference_type} · ${t.reference_number}` : "Manual adjustment"}
+        </p>
+        <p className="text-xs text-muted-foreground mt-0.5 font-mono">{t.item_code}</p>
+        <p className="text-xs text-muted-foreground">{new Date(t.created_at).toLocaleString()}</p>
+      </div>
+      <div className="text-right shrink-0">
+        <p className={`font-semibold tabular-nums ${t.quantity < 0 ? "text-red-600" : "text-emerald-600"}`}>
+          {t.quantity > 0 ? "+" : ""}{t.quantity}
+        </p>
+        <p className="text-xs text-muted-foreground">bal. {t.balance_after}</p>
+      </div>
+    </div>
+  );
+};
 
 const BatchesTab = () => {
   const { toast } = useToast();
@@ -76,7 +128,7 @@ const BatchesTab = () => {
   const [typeFilter, setTypeFilter] = useState<"all" | "Product" | "Material">("all");
   const [showEmpty, setShowEmpty] = useState(false);
   const [locationFilter, setLocationFilter] = useState<string>("all");
-  const [expiryThreshold, setExpiryThreshold] = useState<30 | 60 | 90>(30);
+  const [sortByExpiry, setSortByExpiry] = useState(false);
   const [colName, setColName] = useState("");
   const [colItemCode, setColItemCode] = useState("");
   const [colBatchNumber, setColBatchNumber] = useState("");
@@ -88,6 +140,8 @@ const BatchesTab = () => {
   const [editingBatchNumber, setEditingBatchNumber] = useState<string | null>(null);
   const [editingOriginalRows, setEditingOriginalRows] = useState<BatchRow[]>([]);
   const [viewingBatchNumber, setViewingBatchNumber] = useState<string | null>(null);
+  const [historyRows, setHistoryRows] = useState<BatchTransaction[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [batchNumber, setBatchNumber] = useState("");
   const [batchDate, setBatchDate] = useState("");
   const [batchLocationId, setBatchLocationId] = useState<string>("none");
@@ -272,6 +326,25 @@ const BatchesTab = () => {
     [viewingBatchNumber, batches]
   );
 
+  const openView = async (batchNumber: string) => {
+    setViewingBatchNumber(batchNumber);
+    setHistoryRows([]);
+    setHistoryLoading(true);
+    try {
+      const res = await axios.get(`/api/batches/by-number/${encodeURIComponent(batchNumber)}/history`);
+      setHistoryRows(res.data?.transactions ?? []);
+    } catch {
+      setHistoryRows([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const closeView = () => {
+    setViewingBatchNumber(null);
+    setHistoryRows([]);
+  };
+
   // Candidates for "Choose an item for batch tracking" — anything not
   // already explicitly enabled.
   const trackingCandidates = useMemo(
@@ -300,10 +373,14 @@ const BatchesTab = () => {
   };
 
   const mergedRows: Row[] = useMemo(() => {
+    // "Show empty batches" — a batch fully consumed down to 0 still exists
+    // as a row (for history/traceability, see BatchStockService), but is
+    // hidden by default same as an unbatched remainder of 0 would be.
+    const batchRows: Row[] = batches.filter(b => b.quantity > 0.0001 || showEmpty);
     const unbatchedRows: Row[] = unbatched
       .filter(u => u.show_by_default || showEmpty)
       .map(u => ({ ...u }));
-    return [...batches, ...unbatchedRows];
+    return [...batchRows, ...unbatchedRows];
   }, [batches, unbatched, showEmpty]);
 
   const filteredRows = useMemo(() => {
@@ -346,16 +423,26 @@ const BatchesTab = () => {
       arr.push(r);
       byNumber.set(r.batch_number, arr);
     });
-    return { groupedBatches: Array.from(byNumber.entries()), syntheticRows: synthetic };
-  }, [filteredRows]);
+    let entries = Array.from(byNumber.entries());
+    if (sortByExpiry) {
+      // Soonest-to-expire first, per group — rank a group by the nearest
+      // expiry among its own rows; groups with no expiry at all sort last.
+      const soonest = (rows: BatchRow[]) => {
+        const days = rows.map(r => r.days_to_expiry).filter((d): d is number => d !== null);
+        return days.length ? Math.min(...days) : Infinity;
+      };
+      entries = [...entries].sort(([, a], [, b]) => soonest(a) - soonest(b));
+    }
+    return { groupedBatches: entries, syntheticRows: synthetic };
+  }, [filteredRows, sortByExpiry]);
 
-  // Soonest-to-expire first; batches already past expiration (negative
-  // days_to_expiry) sort to the very top since they need attention first.
-  const expiringBatches = useMemo(() => {
-    return batches
-      .filter(b => b.days_to_expiry !== null && b.days_to_expiry <= expiryThreshold && b.quantity > 0)
-      .sort((a, b) => (a.days_to_expiry as number) - (b.days_to_expiry as number));
-  }, [batches, expiryThreshold]);
+  // Shared urgency styling for a batch's expiry — used on the "Expires In"
+  // column so urgency is visible in the row itself, no separate panel.
+  const expiryBadge = (days: number | null) => {
+    if (days === null) return <span className="text-muted-foreground text-xs">No expiry</span>;
+    const urgency = days < 0 || days <= 7 ? "destructive" : days <= 30 ? "secondary" : "outline";
+    return <Badge variant={urgency as any}>{days < 0 ? `Expired ${Math.abs(days)}d ago` : `${days}d left`}</Badge>;
+  };
 
   const exportRows = () =>
     filteredRows.map(r => ({
@@ -530,83 +617,6 @@ const BatchesTab = () => {
         <StatCard title="Total Stock" value={stats.total_stock} icon={Warehouse} variant="accent" />
       </div>
 
-      <div className="border rounded-xl overflow-hidden shadow-sm">
-        <div className="flex items-center justify-between p-4 border-b bg-gradient-to-r from-amber-50 to-transparent flex-wrap gap-2">
-          <div className="flex items-center gap-3">
-            <div className="h-8 w-8 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
-              <AlertTriangle className="h-4 w-4 text-amber-700" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold leading-tight">Expiry Alerts</p>
-              <p className="text-xs text-muted-foreground leading-tight">
-                {expiringBatches.length} batch{expiringBatches.length === 1 ? "" : "es"} need attention
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-            {([30, 60, 90] as const).map(d => (
-              <Button
-                key={d}
-                size="sm"
-                variant="ghost"
-                className={expiryThreshold === d ? "bg-background shadow-sm" : "text-muted-foreground"}
-                onClick={() => setExpiryThreshold(d)}
-              >
-                {d} days
-              </Button>
-            ))}
-          </div>
-        </div>
-        {expiringBatches.length === 0 ? (
-          <div className="p-8 text-center">
-            <CheckCircle2 className="h-6 w-6 text-emerald-500 mx-auto mb-2" />
-            <p className="text-sm text-muted-foreground">Nothing expiring within {expiryThreshold} days.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/40 hover:bg-muted/40">
-                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Item</TableHead>
-                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Batch number</TableHead>
-                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Qty</TableHead>
-                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Location</TableHead>
-                  <TableHead className="text-[11px] uppercase tracking-wide text-muted-foreground">Expiration date</TableHead>
-                  <TableHead className="text-right text-[11px] uppercase tracking-wide text-muted-foreground">Days left</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {expiringBatches.map(b => {
-                  const days = b.days_to_expiry as number;
-                  const urgent = days < 0 || days <= 7;
-                  const urgency = days < 0 ? "destructive" : days <= 7 ? "destructive" : days <= 30 ? "secondary" : "outline";
-                  return (
-                    <TableRow key={b.id} className={`hover:bg-muted/40 transition-colors ${urgent ? "border-l-2 border-l-red-500" : ""}`}>
-                      <TableCell>
-                        <span className="font-medium">{b.item_name}</span>
-                        <span className="text-xs text-muted-foreground ml-2 font-mono">{b.item_code}</span>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="font-mono text-[11px] font-normal">{b.batch_number}</Badge>
-                      </TableCell>
-                      <TableCell className="text-right font-medium tabular-nums">{b.quantity}</TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {b.location_name ? (
-                          <span className="inline-flex items-center gap-1"><MapPin className="h-3 w-3" />{b.location_name}</span>
-                        ) : "—"}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">{b.expiration_date}</TableCell>
-                      <TableCell className="text-right">
-                        <Badge variant={urgency as any}>{days < 0 ? `Expired ${Math.abs(days)}d ago` : `${days}d left`}</Badge>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </div>
 
       <div className="space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3 bg-card border rounded-xl p-3">
@@ -639,6 +649,14 @@ const BatchesTab = () => {
                 {locations.map(l => <SelectItem key={l.id} value={l.id}>{l.location_name}</SelectItem>)}
               </SelectContent>
             </Select>
+            <Button
+              variant={sortByExpiry ? "default" : "outline"}
+              size="sm"
+              title="Sort by soonest expiry"
+              onClick={() => setSortByExpiry(v => !v)}
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 mr-1.5" /> Sort by expiry
+            </Button>
             <div className="flex items-center gap-1 border rounded-lg p-1">
               <Button variant="ghost" size="sm" title="Export as spreadsheet" onClick={exportXLSX} className="text-muted-foreground">
                 <Download className="h-3.5 w-3.5 mr-1.5" /> XLSX
@@ -688,6 +706,9 @@ const BatchesTab = () => {
                       <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Expiration date</span>
                       <Input type="date" className="h-7 mt-1 text-xs" value={colExpiration} onChange={(e) => setColExpiration(e.target.value)} />
                     </TableHead>
+                    <TableHead className="text-right">
+                      <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Expires in</span>
+                    </TableHead>
                     <TableHead>
                       <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Created date</span>
                       <Input type="date" className="h-7 mt-1 text-xs" value={colCreated} onChange={(e) => setColCreated(e.target.value)} />
@@ -698,7 +719,7 @@ const BatchesTab = () => {
                 <TableBody>
                   {totalRowCount === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center text-sm text-muted-foreground py-8">
+                      <TableCell colSpan={8} className="text-center text-sm text-muted-foreground py-8">
                         {hasColumnFilters || typeFilter !== "all" || locationFilter !== "all"
                           ? "No batches match the selected filters."
                           : "No batches yet. Click New Batch to tag stock into a batch."}
@@ -718,9 +739,9 @@ const BatchesTab = () => {
                                 <span className="text-muted-foreground font-normal ml-2">({rows.length} items)</span>
                               </TableCell>
                               <TableCell><Badge variant="outline" className="text-[10px]">Group</Badge></TableCell>
-                              <TableCell colSpan={3} />
+                              <TableCell colSpan={4} />
                               <TableCell className="text-right whitespace-nowrap">
-                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => setViewingBatchNumber(batchNum)}>
+                                <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => openView(batchNum)}>
                                   <Eye className="h-3.5 w-3.5" />
                                 </Button>
                                 <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => openEditDialog(batchNum)}>
@@ -741,7 +762,7 @@ const BatchesTab = () => {
                                       {r.item_type === "Material" ? <Wrench className="h-3.5 w-3.5" /> : <PackageIcon className="h-3.5 w-3.5" />}
                                     </div>
                                   )}
-                                  <button type="button" className="text-primary hover:underline text-left font-medium" onClick={() => setViewingBatchNumber(r.batch_number)}>
+                                  <button type="button" className="text-primary hover:underline text-left font-medium" onClick={() => openView(r.batch_number)}>
                                     {r.item_name}
                                   </button>
                                 </div>
@@ -752,11 +773,12 @@ const BatchesTab = () => {
                                 <span className="font-semibold tabular-nums">{r.quantity}</span>
                               </TableCell>
                               <TableCell className="text-muted-foreground">{r.expiration_date ?? "—"}</TableCell>
+                              <TableCell className="text-right">{expiryBadge(r.days_to_expiry)}</TableCell>
                               <TableCell className="text-muted-foreground">{new Date(r.created_at).toLocaleDateString()}</TableCell>
                               <TableCell className="text-right whitespace-nowrap">
                                 {rows.length === 1 && (
                                   <>
-                                    <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => setViewingBatchNumber(r.batch_number)}>
+                                    <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-blue-50 hover:text-blue-600" title="View" onClick={() => openView(r.batch_number)}>
                                       <Eye className="h-3.5 w-3.5" />
                                     </Button>
                                     <Button size="icon" variant="ghost" className="h-7 w-7 hover:bg-amber-50 hover:text-amber-600" title="Edit" onClick={() => openEditDialog(r.batch_number)}>
@@ -788,6 +810,7 @@ const BatchesTab = () => {
                             <span className="font-semibold tabular-nums">{r.quantity}</span>
                           </TableCell>
                           <TableCell className="text-muted-foreground">—</TableCell>
+                          <TableCell className="text-right text-muted-foreground">—</TableCell>
                           <TableCell className="text-muted-foreground">—</TableCell>
                           <TableCell className="text-right" />
                         </TableRow>
@@ -914,12 +937,15 @@ const BatchesTab = () => {
         </DialogContent>
       </Dialog>
 
-      {/* View Batch dialog */}
-      <Dialog open={!!viewingBatchNumber} onOpenChange={(o) => { if (!o) setViewingBatchNumber(null); }}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader><DialogTitle>Batch {viewingBatchNumber}</DialogTitle></DialogHeader>
+      {/* View Batch side panel — a Sheet rather than a centered modal, so the
+          list stays visible/scrollable behind it while viewing a batch. */}
+      <Sheet open={!!viewingBatchNumber} onOpenChange={(o) => { if (!o) closeView(); }}>
+        <SheetContent className="w-full sm:max-w-xl overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle className="font-mono">{viewingBatchNumber}</SheetTitle>
+          </SheetHeader>
           {viewingRows.length > 0 && (
-            <div className="space-y-4">
+            <div className="space-y-6 mt-4">
               <div className="grid grid-cols-3 gap-4 p-4 bg-muted rounded-lg">
                 <div>
                   <p className="text-sm text-muted-foreground">Batch Date</p>
@@ -967,10 +993,49 @@ const BatchesTab = () => {
                   <p className="text-sm text-muted-foreground p-3 bg-muted rounded-lg">{viewingRows[0].notes}</p>
                 </div>
               )}
+
+              <div className="space-y-4">
+                <h3 className="font-semibold text-sm flex items-center gap-1.5">
+                  <History className="h-4 w-4 text-muted-foreground" />
+                  History
+                </h3>
+                {historyLoading ? (
+                  <p className="text-sm text-muted-foreground p-3">Loading…</p>
+                ) : historyRows.length === 0 ? (
+                  <p className="text-sm text-muted-foreground p-3 bg-muted rounded-lg">No movements recorded for this batch yet.</p>
+                ) : (
+                  <>
+                    {(() => {
+                      const inRows = historyRows.filter(t => t.quantity > 0);
+                      const outRows = historyRows.filter(t => t.quantity < 0);
+                      return (
+                        <>
+                          {inRows.length > 0 && (
+                            <div>
+                              <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-medium mb-1.5">In transactions</p>
+                              <div className="divide-y rounded-lg border">
+                                {inRows.map(t => <HistoryRow key={t.id} t={t} />)}
+                              </div>
+                            </div>
+                          )}
+                          {outRows.length > 0 && (
+                            <div>
+                              <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-medium mb-1.5">Out transactions</p>
+                              <div className="divide-y rounded-lg border">
+                                {outRows.map(t => <HistoryRow key={t.id} t={t} />)}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
             </div>
           )}
-        </DialogContent>
-      </Dialog>
+        </SheetContent>
+      </Sheet>
 
       {enableTrackingDialog}
     </div>
