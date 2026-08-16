@@ -279,32 +279,19 @@ const ShopFloor = () => {
 
 
   const calculateJobStatus = (quantities: any, job: any) => {
-  // Job's planned quantity lives on `start` (jobs.start), not `quantity` —
-  // that field never existed on the real job record, so this always
-  // evaluated to 0 and `completed (0) >= totalQty (0)` was always true,
-  // marking every job "Completed" the instant any move transaction ran,
-  // regardless of actual progress.
-  const totalQty = Number(job?.start ?? job?.quantity ?? 0);
-
   const values: any[] = Object.values(quantities);
 
   const completed = values.reduce((sum, q) => sum + (q.completed || 0), 0);
   const rejected = values.reduce((sum, q) => sum + (q.rejected || 0), 0);
   const scrapped = values.reduce((sum, q) => sum + (q.scrapped || 0), 0);
-  const anyInQueue = values.some((q) => (q.inQueue || 0) > 0);
   const anyRunning = values.some((q) => (q.running || 0) > 0);
-  const anyToMove = values.some((q) => (q.toMove || 0) > 0);
 
-  // Completed once every planned unit has reached a terminal state — finished
-  // the last operation, rejected, or scrapped — AND nothing is left sitting
-  // anywhere else in the routing. A job doesn't stay "In Progress" forever
-  // just because some of its output was rejected; rejection is a disposition
-  // of the quantity, not unfinished work.
-  const dispositioned = completed + rejected + scrapped;
-  if (totalQty > 0 && dispositioned >= totalQty && !anyInQueue && !anyRunning && !anyToMove) {
-    return "Completed";
-  }
-
+  // Reaching full production quantity on the shop floor — even with nothing
+  // left running/in-queue/to-move — must NOT by itself mark the job
+  // Completed. Completion is a separate, explicit action (the Planning
+  // page's status dropdown, gated by JobController::validateJobReadyForFinalStage)
+  // that also checks materials are fully issued; Shop Floor moves only ever
+  // report physical production progress, never the job's final disposition.
   if (anyRunning || completed > 0 || rejected > 0 || scrapped > 0) return "In Progress";
 
   return "Released";
@@ -1484,7 +1471,11 @@ const ShopFloor = () => {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  className="h-5 px-2 text-[10px] bg-green-50 hover:bg-green-100 border-green-300 text-green-700"
+                                  className={
+                                    selectedJob.status === "Completed" || qtyData.inQueue === 0 || !hasPermission("shopfloor.start")
+                                      ? "h-5 px-2 text-[10px] bg-gray-100 hover:bg-gray-100 border-gray-300 text-gray-400"
+                                      : "h-5 px-2 text-[10px] bg-green-50 hover:bg-green-100 border-green-300 text-green-700"
+                                  }
                                   disabled={selectedJob.status === "Completed" || qtyData.inQueue === 0 || !hasPermission("shopfloor.start")}
                                   title={!hasPermission("shopfloor.start") ? "You don't have permission to start this operation" : undefined}
                                   onClick={() => {

@@ -46,6 +46,16 @@ interface StocktakeItem {
   uom: string;
   counted: boolean;
   barcode?: string;
+  itemMode?: string | null;
+  batchNumber?: string;
+}
+
+// item_code -> its available batches — mirrors the picker already built for
+// DeliveryChallanTab.tsx / JobMaterialIssueTab.tsx.
+interface AvailableBatch {
+  batch_number: string;
+  quantity: number;
+  expiration_date: string | null;
 }
 
 const StocktakesTab = () => {
@@ -76,6 +86,31 @@ const StocktakesTab = () => {
   const [countItems, setCountItems] = useState<StocktakeItem[]>([]);
   const [countSearchTerm, setCountSearchTerm] = useState("");
   const [scanMode, setScanMode] = useState(false);
+  const [batchesByItem, setBatchesByItem] = useState<Map<string, AvailableBatch[]>>(new Map());
+
+  const loadBatchesByItem = async () => {
+    try {
+      const res = await axios.get("/api/batches");
+      const grouped = new Map<string, AvailableBatch[]>();
+      (res.data?.batches || []).forEach((b: any) => {
+        const list = grouped.get(b.item_code) || [];
+        list.push({
+          batch_number: b.batch_number,
+          quantity: Number(b.quantity),
+          expiration_date: b.expiration_date,
+        });
+        grouped.set(b.item_code, list);
+      });
+      grouped.forEach((list) => list.sort((a, b) => {
+        if (!a.expiration_date) return 1;
+        if (!b.expiration_date) return -1;
+        return a.expiration_date.localeCompare(b.expiration_date);
+      }));
+      setBatchesByItem(grouped);
+    } catch {
+      setBatchesByItem(new Map());
+    }
+  };
 
   const normalizeInventoryItem = (item: any): StocktakeItem => ({
     id: item.id ?? `item-${Date.now()}`,
@@ -94,6 +129,8 @@ const StocktakesTab = () => {
     uom: item.uom ?? "EA",
     counted: Boolean(item.counted ?? false),
     barcode: item.barcode ?? "",
+    itemMode: item.itemMode ?? item.item_mode ?? null,
+    batchNumber: item.batch_number ?? item.batchNumber ?? undefined,
   });
 
   useEffect(() => {
@@ -329,6 +366,13 @@ const handleCreateStocktake = async () => {
         master?.unit_cost ??
         0;
 
+      const itemMode =
+        item.itemMode ??
+        item.item_mode ??
+        master?.itemMode ??
+        master?.item_mode ??
+        null;
+
       return {
         ...item,
 
@@ -343,6 +387,8 @@ const handleCreateStocktake = async () => {
         varianceValue: variance * unitCost,
 
         unitCost,
+        itemMode,
+        batchNumber: item.batch_number ?? item.batchNumber ?? undefined,
 
         counted: item.counted ?? false,
 
@@ -361,6 +407,7 @@ const handleCreateStocktake = async () => {
 
     setCountItems(enrichedItems);
     setIsCountDialogOpen(true);
+    loadBatchesByItem();
 
     // update status
     if (stocktake.status === "Draft") {
@@ -383,7 +430,9 @@ const handleCreateStocktake = async () => {
     setCountItems((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
-        const countedQty = qty;
+        // A physical count can't be negative — the input's min={0} is only
+        // a spinner hint and doesn't stop someone typing "-2" directly.
+        const countedQty = qty !== null ? Math.max(0, qty) : null;
         const variance = countedQty !== null ? countedQty - item.systemQty : 0;
         const varianceValue = variance * item.unitCost;
         return {
@@ -394,6 +443,14 @@ const handleCreateStocktake = async () => {
           counted: countedQty !== null,
         };
       })
+    );
+  };
+
+  const handleBatchNumberChange = (itemId: string, batchNumber: string) => {
+    setCountItems((prev) =>
+      prev.map((item) =>
+        item.id === itemId ? { ...item, batchNumber: batchNumber === "none" ? undefined : batchNumber } : item
+      )
     );
   };
 
@@ -427,7 +484,7 @@ const handleCreateStocktake = async () => {
     barcodeInputRef.current?.focus();
   };
 
-  const handleSaveCount = () => {
+  const handleSaveCount = async () => {
     if (!selectedStocktake) return;
 
     const countedCount = countItems.filter((i) => i.counted).length;
@@ -436,17 +493,52 @@ const handleCreateStocktake = async () => {
     const updatedStocktake: Stocktake = {
       ...selectedStocktake,
       items: countItems,
+      status: selectedStocktake.status === "Draft" ? "In Progress" : selectedStocktake.status,
       countedItems: countedCount,
       varianceValue: totalVariance,
     };
 
-    setStocktakes((prev) => prev.map((s) => (s.id === selectedStocktake.id ? updatedStocktake : s)));
-    setSelectedStocktake(updatedStocktake);
+    try {
+      // Previously this only updated local React state — a refresh or
+      // closing the dialog silently lost any partial count. Persisting via
+      // the same PUT the completion flow uses (just without status
+      // "Completed", which is what gates the stock-posting logic
+      // server-side) is what actually makes "count some now, come back
+      // later" work.
+      await axios.put(`/api/stocktakes/${selectedStocktake.id}`, {
+        status: updatedStocktake.status,
+        countedItems: countedCount,
+        variance: countItems.reduce((sum, i) => sum + (i.variance || 0), 0),
+        varianceValue: totalVariance,
+        items: countItems.map((i) => ({
+          id: i.id,
+          itemCode: i.itemCode,
+          itemName: i.itemName,
+          systemQty: i.systemQty,
+          countedQty: i.countedQty,
+          variance: i.variance,
+          varianceValue: i.varianceValue,
+          unitCost: i.unitCost,
+          uom: i.uom,
+          counted: i.counted,
+          batch_number: i.batchNumber || undefined,
+        })),
+      });
 
-    toast({
-      title: "Count Saved",
-      description: `${countedCount}/${countItems.length} items counted`,
-    });
+      setStocktakes((prev) => prev.map((s) => (s.id === selectedStocktake.id ? updatedStocktake : s)));
+      setSelectedStocktake(updatedStocktake);
+
+      toast({
+        title: "Count Saved",
+        description: `${countedCount}/${countItems.length} items counted`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error?.response?.data?.message || "Failed to save progress",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleCompleteStocktake = async () => {
@@ -503,7 +595,7 @@ const handleCreateStocktake = async () => {
       // -------------------------------
       // 🔥 SAVE STOCKTAKE TO BACKEND
       // -------------------------------
-      await axios.put(`/api/stocktakes/${selectedStocktake.id}`, {
+      const response = await axios.put(`/api/stocktakes/${selectedStocktake.id}`, {
         status: "Completed",
         completedAt: new Date().toISOString(),
         countedItems: countItems.filter((i) => i.counted).length,
@@ -523,8 +615,24 @@ const handleCreateStocktake = async () => {
           unitCost: i.unitCost,
           uom: i.uom,
           counted: i.counted,
+          batch_number: i.batchNumber || undefined,
         })), // 👈 THIS SAVES COUNTED QTY + VARIANCE + STATUS
       });
+
+      // The backend recalculates variance against LIVE stock rather than
+      // trusting our (possibly stale, days-old) systemQty snapshot — if
+      // stock moved since this stocktake was created, it tells us here
+      // instead of silently posting against the stale number.
+      const staleWarnings: Array<{ item_code: string; item_name: string; expected: number; actual: number }> =
+        response.data?.stale_warnings ?? [];
+      if (staleWarnings.length > 0) {
+        toast({
+          title: "Some quantities changed since this count started",
+          description: staleWarnings
+            .map((w) => `${w.item_name || w.item_code}: expected ${w.expected}, now ${w.actual} — variance recalculated`)
+            .join("; "),
+        });
+      }
 
       // -------------------------------
       // 🔥 UPDATE UI
@@ -1069,12 +1177,13 @@ const matchingInventoryItems = normalizedSearchTerm
                       <TableHead className="text-right">Variance</TableHead>
                       <TableHead className="text-right">Variance Value</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead>Batch</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {filteredCountItems.length === 0 && !countSearchTerm.trim() && (
                       <TableRow>
-                        <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                        <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
                           No items in stocktake. Use the search field to add items.
                         </TableCell>
                       </TableRow>
@@ -1136,6 +1245,36 @@ const matchingInventoryItems = normalizedSearchTerm
                             )
                           ) : (
                             <span className="text-muted-foreground">--</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {item.itemMode === "batch" ? (
+                            (() => {
+                              const available = batchesByItem.get(item.itemCode);
+                              if (!available || available.length === 0) {
+                                return <span className="text-xs text-muted-foreground">—</span>;
+                              }
+                              return (
+                                <Select
+                                  value={item.batchNumber || "none"}
+                                  onValueChange={(v) => handleBatchNumberChange(item.id, v)}
+                                >
+                                  <SelectTrigger className="h-8 w-36 text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="none">Not attributed</SelectItem>
+                                    {available.map((b) => (
+                                      <SelectItem key={b.batch_number} value={b.batch_number}>
+                                        {b.batch_number} ({b.quantity})
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              );
+                            })()
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
                           )}
                         </TableCell>
                       </TableRow>

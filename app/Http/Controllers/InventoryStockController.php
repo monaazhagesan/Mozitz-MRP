@@ -35,7 +35,15 @@ class InventoryStockController extends Controller
         });
     }
 
-    $items = $query->get()->map(function ($item) {
+    // Item codes with at least one generated variant, so the item form
+    // knows to show the variant table instead of the "set up variants"
+    // prompt without a per-row round trip.
+    $parentCodesWithVariants = InventoryStock::where('user_id', auth()->id())
+        ->whereNotNull('parent_item_code')
+        ->pluck('parent_item_code')
+        ->unique();
+
+    $items = $query->get()->map(function ($item) use ($parentCodesWithVariants) {
 
         $quantityOnHand = (float) ($item->quantity_on_hand ?? 0);
         $allocated = (float) ($item->allocated_quantity ?? 0);
@@ -59,6 +67,9 @@ class InventoryStockController extends Controller
             'sku' => $item->sku,
             'item_type' => $item->item_type ?? 'Product',
             'itemMode' => $item->item_mode,
+            'parentItemCode' => $item->parent_item_code,
+            'variantName' => $item->variant_name,
+            'hasVariants' => $parentCodesWithVariants->contains($item->item_code),
 
             'uom' => $item->uom ?? '',
             'defaultSupplier' => $item->default_supplier ?? '-',
@@ -146,6 +157,14 @@ $data['uom'] = $data['uom'] ?? 'Nos';
             $data['item_code'] = $this->generateItemCode($data['item_type']);
         }
 
+        // ✅ AUTO SKU — mandatory for every item; generated whenever the
+        // request didn't supply one (the "Auto Generate" choice on the
+        // item creation screen sends none), so every item ends up with a
+        // unique sku regardless of what the caller sent.
+        if (empty($data['sku'])) {
+            $data['sku'] = $this->generateSku();
+        }
+
         // ✅ AUTO BARCODE
 if (empty($data['barcode'])) {
     $data['barcode'] = $this->generateBarcode();
@@ -168,7 +187,6 @@ if (!empty($data['location_id'])) {
             'usability_buy',
             'usability_sell',
             'location_tracking',
-            'auto_generate_serial'
         ] as $field) {
             $data[$field] = filter_var($request->input($field), FILTER_VALIDATE_BOOLEAN);
         }
@@ -238,7 +256,6 @@ if (!empty($data['location_id'])) {
             'usability_buy',
             'usability_sell',
             'location_tracking',
-            'auto_generate_serial'
         ] as $field) {
             $data[$field] = filter_var(
                 $request->input($field),
@@ -314,15 +331,151 @@ if (!empty($data['location_id'])) {
         return response()->json($item, 200);
     }
 
-    // Narrow update — flips only auto_generate_serial (used by the Serial
-    // Number Tracking onboarding flow), without touching any other field.
-    public function enableSerialTracking($id)
+    // Every generated variant of this item — each is a full, standalone
+    // inventory_stock row (see generateVariants()), linked back here only
+    // by parent_item_code.
+    public function variants($id)
     {
-        $item = InventoryStock::where('user_id', auth()->id())->findOrFail($id);
-        $item->auto_generate_serial = true;
-        $item->save();
+        $parent = InventoryStock::where('user_id', auth()->id())->findOrFail($id);
 
-        return response()->json($item, 200);
+        $variants = InventoryStock::where('user_id', auth()->id())
+            ->where('parent_item_code', $parent->item_code)
+            ->orderBy('variant_name')
+            ->get();
+
+        return response()->json(['data' => $variants]);
+    }
+
+    // Creates one full inventory_stock row per combination of the given
+    // variant options (cartesian product) — e.g. Color:[Red,Blue] x
+    // Size:[S,M] -> 4 rows — each sharing the parent's item details but
+    // with its own item_code/SKU and its own stock, so it behaves exactly
+    // like any other item everywhere else (BOMs, POs, batches, etc.).
+    // Refuses to run again once variants exist — delete them first to
+    // regenerate with different options.
+    public function generateVariants(Request $request, $id)
+    {
+        $parent = InventoryStock::where('user_id', auth()->id())->findOrFail($id);
+
+        $data = $request->validate([
+            'options' => 'required|array|min:1',
+            'options.*.name' => 'required|string|max:50',
+            'options.*.values' => 'required|array|min:1',
+            'options.*.values.*' => 'required|string|max:50',
+        ]);
+
+        $alreadyHasVariants = InventoryStock::where('user_id', auth()->id())
+            ->where('parent_item_code', $parent->item_code)
+            ->exists();
+
+        if ($alreadyHasVariants) {
+            return response()->json([
+                'message' => 'Variants already exist for this item — delete them first to regenerate.',
+            ], 422);
+        }
+
+        $combinations = [[]];
+        foreach ($data['options'] as $option) {
+            $next = [];
+            foreach ($combinations as $combo) {
+                foreach ($option['values'] as $value) {
+                    $next[] = [...$combo, trim($value)];
+                }
+            }
+            $combinations = $next;
+        }
+
+        $optionNames = array_map(fn ($o) => trim($o['name']), $data['options']);
+        $created = [];
+
+        DB::beginTransaction();
+        try {
+            foreach ($combinations as $combo) {
+                $variantLabel = implode(' / ', $combo);
+
+                $variant = new InventoryStock();
+                $variant->user_id = auth()->id();
+                $variant->parent_item_code = $parent->item_code;
+                $variant->item_code = $this->generateVariantItemCode($parent->item_code, $combo);
+                $variant->item_name = trim($parent->item_name . ' - ' . $variantLabel, ' -');
+                $variant->variant_name = $variantLabel;
+                $variant->variant_attributes = array_combine($optionNames, $combo);
+                $variant->item_type = $parent->item_type;
+                $variant->uom = $parent->uom;
+                $variant->unit_cost = $parent->unit_cost;
+                $variant->selling_price = $parent->selling_price;
+                $variant->hsn_code = $parent->hsn_code;
+                $variant->tax_rate = $parent->tax_rate;
+                $variant->location = $parent->location;
+                $variant->location_id = $parent->location_id;
+                $variant->default_supplier = $parent->default_supplier;
+                $variant->reorder_point = $parent->reorder_point;
+                $variant->safety_stock = $parent->safety_stock;
+                $variant->lead_time_days = $parent->lead_time_days;
+                $variant->quantity_on_hand = 0;
+                $variant->allocated_quantity = 0;
+                $variant->available_quantity = 0;
+                $variant->barcode = $this->generateBarcode();
+                $variant->save();
+
+                $created[] = $variant;
+            }
+
+            // Reuses the existing item_mode='variant' guard that already
+            // disables Batch tracking for it (ItemBatchController::validateLine).
+            $parent->item_mode = 'variant';
+            $parent->save();
+
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+
+            return response()->json([
+                'message' => 'Failed to generate variants',
+                'error' => $e->getMessage(),
+            ], 500);
+        }
+
+        return response()->json([
+            'message' => count($created) . ' variant(s) created',
+            'data' => $created,
+        ], 201);
+    }
+
+    // Removes every generated variant of this item and clears its
+    // item_mode back to unset — the counterpart to generateVariants(),
+    // used when "Does this item have variants?" is unchecked again.
+    public function deleteVariants($id)
+    {
+        $parent = InventoryStock::where('user_id', auth()->id())->findOrFail($id);
+
+        InventoryStock::where('user_id', auth()->id())
+            ->where('parent_item_code', $parent->item_code)
+            ->delete();
+
+        if ($parent->item_mode === 'variant') {
+            $parent->item_mode = null;
+            $parent->save();
+        }
+
+        return response()->json(['message' => 'Variants deleted']);
+    }
+
+    private function generateVariantItemCode(string $parentCode, array $combo): string
+    {
+        $suffix = implode('-', array_map(function ($value) {
+            return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', substr($value, 0, 3)));
+        }, $combo));
+
+        $base = $parentCode . '-' . $suffix;
+        $code = $base;
+        $i = 2;
+        while (InventoryStock::where('item_code', $code)->exists()) {
+            $code = $base . '-' . $i;
+            $i++;
+        }
+
+        return $code;
     }
 
     // Delete inventory item
@@ -415,19 +568,38 @@ if (!empty($data['location_id'])) {
     }
 
     // Downloadable CSV showing the exact columns/format the importer expects.
+    // One sample row per item type (Raw Material, Manufacturing Component,
+    // Product) so the customer can see how each is meant to be filled in.
     public function sampleTemplate()
     {
         $columns = $this->importExportColumns();
-        $sampleRow = [
-            'RM-0001', 'Steel Rod 10mm', 'SKU-1001', 'High tensile steel rod, 10mm diameter',
-            'Raw Material (RM)', 'Kg', '100', '250.50', '0', '20', '7', '10', '7308', '18',
-            'Main Warehouse', '', 'Acme Steels', 'Raw Materials', 'FALSE', 'TRUE', 'TRUE', 'FALSE',
+        $sampleRows = [
+            // Raw Material (RM): bought from a supplier, received via GRN.
+            [
+                'RM-0001', 'Steel Rod 10mm', 'SKU-1001', 'High tensile steel rod, 10mm diameter',
+                'Raw Material (RM)', 'Kg', '100', '250.50', '0', '20', '7', '10', '7308', '18',
+                'Main Warehouse', '', 'Acme Steels', 'Raw Materials', 'TRUE', 'FALSE', 'TRUE', 'FALSE',
+            ],
+            // Manufacturing Component (MC): built in-house from raw materials, consumed in a BOM.
+            [
+                'MC-0001', 'Welded Frame Assembly', 'SKU-2001', 'Sub-assembly frame welded from steel rods, used in final product assembly',
+                'Manufacturing Component (MC)', 'Nos', '40', '850.00', '0', '10', '3', '5', '7326', '18',
+                'Main Warehouse', '', '', 'Sub-Assemblies', 'FALSE', 'TRUE', 'FALSE', 'FALSE',
+            ],
+            // Product: finished good sold to customers.
+            [
+                'PRD-0001', 'Office Chair - Model X', 'SKU-3001', 'Ergonomic office chair, finished good ready for sale',
+                'Product', 'Nos', '25', '1800.00', '3499.00', '5', '5', '3', '9401', '18',
+                'Finished Goods Store', '', '', 'Finished Goods', 'FALSE', 'TRUE', 'FALSE', 'TRUE',
+            ],
         ];
 
-        return response()->streamDownload(function () use ($columns, $sampleRow) {
+        return response()->streamDownload(function () use ($columns, $sampleRows) {
             $out = fopen('php://output', 'w');
             fputcsv($out, $columns);
-            fputcsv($out, $sampleRow);
+            foreach ($sampleRows as $row) {
+                fputcsv($out, $row);
+            }
             fclose($out);
         }, 'item_master_sample_template.csv', ['Content-Type' => 'text/csv']);
     }
@@ -505,7 +677,10 @@ if (!empty($data['location_id'])) {
         }
 
         $columnMap = $this->importColumnMap();
-        $header = array_map(fn ($h) => strtolower(trim((string) $h)), $headerRow);
+        // Excel commonly prepends a UTF-8 BOM when saving a CSV, which
+        // otherwise silently breaks matching the first column's header
+        // and fails every row.
+        $header = array_map(fn ($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $headerRow);
 
         $locationsByName = \App\Models\Location::pluck('id', 'location_name')
             ->mapWithKeys(fn ($id, $name) => [strtolower(trim((string) $name)) => $id]);
@@ -607,7 +782,14 @@ if (!empty($data['location_id'])) {
         ->where('user_id', auth()->id()),
 ],
             'item_name' => 'nullable|string|max:100',
-            'sku' => 'nullable|string|max:50',
+            'sku' => [
+                'nullable',
+                'string',
+                'max:50',
+                Rule::unique('inventory_stock', 'sku')
+                    ->ignore($id)
+                    ->where('user_id', auth()->id()),
+            ],
             'description' => 'nullable|string|max:500',
             'item_type' => 'nullable|string|in:Product,Component,Material,N/A,Raw Material (RM),Manufacturing Component (MC),Consumable',
             'quantity_on_hand' => 'nullable|numeric|min:0',
@@ -634,10 +816,10 @@ if (!empty($data['location_id'])) {
             'usability_buy' => 'nullable|boolean',
             'usability_sell' => 'nullable|boolean',
             'location_tracking' => 'nullable|boolean',
-            'auto_generate_serial' => 'nullable|boolean',
-            'serial_number_format' => 'nullable|string|max:50',
             'lead_time_days' => 'nullable|integer|min:0',
             'safety_stock' => 'nullable|integer|min:0',
+        ], [
+            'quantity_on_hand.min' => 'This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding.',
         ]);
     }
     private function toBool($request, $field)
@@ -699,6 +881,31 @@ private function generateBarcode()
     } while (InventoryStock::where('barcode', $barcode)->exists());
 
     return $barcode;
+}
+
+// SKU is mandatory for every item (see store()) — this is the Auto
+// Generate path, used whenever the request didn't supply one. Scoped by
+// user_id, matching how sku's uniqueness is validated in validateData().
+private function generateSku(): string
+{
+    $userId = auth()->id();
+    $lastNumber = 0;
+
+    $last = InventoryStock::where('user_id', $userId)
+        ->where('sku', 'like', 'SKU-%')
+        ->orderByDesc('sku')
+        ->first();
+
+    if ($last && preg_match('/-(\d+)$/', $last->sku, $m)) {
+        $lastNumber = (int) $m[1];
+    }
+
+    do {
+        $lastNumber++;
+        $sku = 'SKU-' . str_pad($lastNumber, 4, '0', STR_PAD_LEFT);
+    } while (InventoryStock::where('user_id', $userId)->where('sku', $sku)->exists());
+
+    return $sku;
 }
 
 

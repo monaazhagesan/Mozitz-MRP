@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Stocktake;
 use App\Models\InventoryStock;
 use App\Models\StockTransaction;
+use App\Services\BatchStockService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
@@ -125,6 +126,12 @@ class StocktakeController extends Controller
             ], 404);
         }
 
+        if ($stocktake->status !== 'Draft') {
+            return response()->json([
+                'message' => 'Only a Draft stocktake can be deleted.'
+            ], 422);
+        }
+
         $stocktake->delete();
 
         return response()->json([
@@ -143,6 +150,7 @@ class StocktakeController extends Controller
         'varianceValue' => 'nullable|numeric',
         'variance' => 'nullable|numeric',
         'items' => 'nullable|array',
+        'items.*.countedQty' => 'nullable|numeric|min:0',
         'completedAt' => 'nullable|date',
     ]);
 
@@ -166,6 +174,7 @@ class StocktakeController extends Controller
             'varianceValue' => $variance * ($item['unitCost'] ?? 0),
 
             'unitCost' => $item['unitCost'] ?? 0,
+            'batch_number' => $item['batch_number'] ?? null,
 
             // ✅ STATUS FIX
             'status' =>
@@ -178,6 +187,7 @@ class StocktakeController extends Controller
     })->toArray();
 
     $isCompleting = ($data['status'] ?? null) === 'Completed';
+    $staleWarnings = [];
 
     DB::beginTransaction();
 
@@ -190,31 +200,60 @@ class StocktakeController extends Controller
         // item now rolls back the whole completion instead of leaving a
         // half-posted stocktake, and mid-count items post correctly.
         if ($isCompleting) {
-            foreach ($items as $item) {
+            foreach ($items as $index => $item) {
                 if ($item['item_code'] === null || $item['countedQty'] === null) {
                     continue;
                 }
 
-                $variance = (float) $item['variance'];
-                if (abs($variance) < 0.0001) {
-                    continue;
-                }
-
-                $inventory = InventoryStock::where('item_code', $item['item_code'])->first();
+                // Lock and re-read live stock now, rather than trusting the
+                // systemQty snapshot the client sent (which may date back to
+                // when this stocktake was created, possibly days ago) —
+                // closes the lost-update race where stock movement between
+                // count-start and this completion got silently clobbered by
+                // the stale snapshot.
+                $inventory = InventoryStock::where('item_code', $item['item_code'])
+                    ->lockForUpdate()
+                    ->first();
                 if (!$inventory) {
                     continue;
                 }
 
-                $newQty = (float) $item['countedQty'];
-                $availableQty = max(0, $newQty - (float) ($inventory->allocated_quantity ?? 0) - (float) ($inventory->committed_quantity ?? 0));
+                $freshSystemQty = (float) $inventory->quantity_on_hand;
+                $countedQty = (float) $item['countedQty'];
+                $variance = $countedQty - $freshSystemQty;
+
+                if (abs($freshSystemQty - (float) $item['systemQty']) > 0.0001) {
+                    $staleWarnings[] = [
+                        'item_code' => $item['item_code'],
+                        'item_name' => $item['item_name'],
+                        'expected' => $item['systemQty'],
+                        'actual' => $freshSystemQty,
+                    ];
+                }
+
+                // Keep what's persisted on the stocktake record in sync with
+                // what actually got posted below, not the stale snapshot.
+                $items[$index]['systemQty'] = $freshSystemQty;
+                $items[$index]['variance'] = $variance;
+                $items[$index]['varianceValue'] = $variance * ($item['unitCost'] ?? 0);
+                $items[$index]['status'] = abs($variance) < 0.0001
+                    ? 'Matched'
+                    : ($variance > 0 ? 'Over' : 'Short');
+
+                if (abs($variance) < 0.0001) {
+                    continue;
+                }
+
+                $availableQty = max(0, $countedQty - (float) ($inventory->allocated_quantity ?? 0) - (float) ($inventory->committed_quantity ?? 0));
 
                 $inventory->update([
-                    'quantity_on_hand' => $newQty,
+                    'quantity_on_hand' => $countedQty,
                     'available_quantity' => $availableQty,
                     'last_transaction_date' => now(),
                 ]);
 
                 StockTransaction::create([
+                    'user_id' => auth()->id(),
                     'item_code' => $item['item_code'],
                     'transaction_type' => 'Adjustment',
                     'quantity' => $variance,
@@ -223,6 +262,34 @@ class StocktakeController extends Controller
                     'reference_number' => $stocktake->stocktake_no,
                     'notes' => "Stocktake adjustment: {$stocktake->name}",
                 ]);
+
+                // Batch reconciliation — only when this item has batch
+                // tracking enabled and the counter attributed the variance
+                // to a specific batch. Left blank = aggregate-only, same
+                // behavior as before batch support existed here.
+                $batchNumber = $item['batch_number'] ?? null;
+                if ($batchNumber && $inventory->item_mode === 'batch') {
+                    if ($variance > 0) {
+                        BatchStockService::receive(
+                            $item['item_code'],
+                            $variance,
+                            $batchNumber,
+                            null,
+                            null,
+                            'Stocktake',
+                            $stocktake->stocktake_no
+                        );
+                    } else {
+                        BatchStockService::consume(
+                            $item['item_code'],
+                            abs($variance),
+                            $batchNumber,
+                            null,
+                            'Stocktake',
+                            $stocktake->stocktake_no
+                        );
+                    }
+                }
             }
         }
 
@@ -231,7 +298,7 @@ class StocktakeController extends Controller
             'counted_items' => $data['countedItems'] ?? $stocktake->counted_items,
             'variance_value' => $data['varianceValue'] ?? $stocktake->variance_value,
             'variance' => $data['variance'] ?? $stocktake->variance,
-            'completed_at' => $data['completedAt'] ?? null,
+            'completed_at' => $isCompleting ? now() : $stocktake->completed_at,
             'items' => $items,
         ]);
 
@@ -245,6 +312,6 @@ class StocktakeController extends Controller
         ], 500);
     }
 
-    return response()->json($stocktake);
+    return response()->json(array_merge($stocktake->toArray(), ['stale_warnings' => $staleWarnings]));
 }
 }

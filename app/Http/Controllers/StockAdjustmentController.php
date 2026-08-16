@@ -8,6 +8,7 @@ use App\Models\StockAdjustment;
 use App\Models\StockAdjustmentItem;
 use App\Models\InventoryStock;
 use App\Models\StockTransaction;
+use App\Services\InventoryStockGuard;
 use Illuminate\Support\Facades\Auth;
 
 class StockAdjustmentController extends Controller
@@ -25,6 +26,38 @@ class StockAdjustmentController extends Controller
             'status' => 'required|in:draft,completed',
             'items' => 'required|array|min:1',
         ]);
+
+        // A draft never touches stock, so only a completed adjustment needs
+        // checking. Validated up front, before anything is written, so a
+        // negative-quantity line anywhere in the submission blocks the
+        // whole adjustment rather than partially applying the others —
+        // this is the fix for the on-hand-went-negative bug (an adjustment
+        // used to apply unconditionally, see the loop below).
+        if ($request->status === 'completed') {
+            $errors = [];
+
+            foreach ($request->items as $item) {
+                $adjustQty = (float) ($item['adjustmentQty'] ?? 0);
+                if ($adjustQty >= 0) {
+                    continue;
+                }
+
+                $inventory = InventoryStock::where('item_code', $item['itemCode'])->first();
+                if ($inventory && InventoryStockGuard::wouldGoNegative($inventory, $adjustQty)) {
+                    $errors[] = [
+                        'item_code' => $item['itemCode'],
+                        'message' => InventoryStockGuard::message($inventory, $adjustQty),
+                    ];
+                }
+            }
+
+            if (!empty($errors)) {
+                return response()->json([
+                    'message' => 'This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding.',
+                    'errors' => $errors,
+                ], 422);
+            }
+        }
 
         DB::beginTransaction();
 
@@ -91,6 +124,7 @@ class StockAdjustmentController extends Controller
                     ]);
 
                     StockTransaction::create([
+                        'user_id' => auth()->id(),
                         'item_code' => $item['itemCode'],
                         'transaction_type' => $adjustQty > 0
                             ? 'Adjustment In'

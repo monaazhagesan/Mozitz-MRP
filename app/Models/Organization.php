@@ -45,6 +45,7 @@ class Organization extends Model
         'default_sales_tax_rate_id',
         'default_purchase_tax_rate_id',
         'onboarding_completed_at',
+        'job_batch_number_manual_entry_enabled',
     ];
 
     protected $casts = [
@@ -69,6 +70,7 @@ class Organization extends Model
         'barcode_beep_on_scan' => 'boolean',
         'barcode_vibrate_on_scan' => 'boolean',
         'barcode_auto_redirect_on_scan' => 'boolean',
+        'job_batch_number_manual_entry_enabled' => 'boolean',
     ];
 
     public function users()

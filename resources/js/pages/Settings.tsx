@@ -654,6 +654,7 @@ const Settings = () => {
     low_stock_alerts_enabled: boolean;
     order_updates_enabled: boolean;
     daily_reports_enabled: boolean;
+    job_batch_number_manual_entry_enabled: boolean;
     barcode_type: string;
     barcode_width: number | string;
     barcode_height: number | string;
@@ -680,6 +681,7 @@ const Settings = () => {
     warehouse_name: "", warehouse_code: "", timezone: "",
     low_stock_threshold: "", critical_stock_threshold: "",
     low_stock_alerts_enabled: true, order_updates_enabled: true, daily_reports_enabled: true,
+    job_batch_number_manual_entry_enabled: false,
     barcode_type: "code128", barcode_width: 50, barcode_height: 25, barcode_label_size: "standard",
     barcode_show_item_code: true, barcode_show_item_name: true, barcode_show_location: false,
     barcode_prefix: "INV", barcode_suffix: "", barcode_starting_number: 1001, barcode_number_length: 6,
@@ -708,6 +710,7 @@ const Settings = () => {
         low_stock_alerts_enabled: !!res.data.low_stock_alerts_enabled,
         order_updates_enabled: !!res.data.order_updates_enabled,
         daily_reports_enabled: !!res.data.daily_reports_enabled,
+        job_batch_number_manual_entry_enabled: !!res.data.job_batch_number_manual_entry_enabled,
         barcode_type: res.data.barcode_type || "code128",
         barcode_width: res.data.barcode_width ?? 50,
         barcode_height: res.data.barcode_height ?? 25,
@@ -772,7 +775,7 @@ const Settings = () => {
     }
   };
 
-  const handleToggleNotification = async (key: "low_stock_alerts_enabled" | "order_updates_enabled" | "daily_reports_enabled") => {
+  const handleToggleNotification = async (key: "low_stock_alerts_enabled" | "order_updates_enabled" | "daily_reports_enabled" | "job_batch_number_manual_entry_enabled") => {
     const nextValue = !orgSettings[key];
     setOrgSettings((prev) => ({ ...prev, [key]: nextValue }));
     try {
@@ -934,10 +937,30 @@ const Settings = () => {
     }
   };
 
+  // Location names double as the lookup key for BOM/Item Master imports
+  // (matched case-insensitively server-side), so a duplicate isn't just
+  // a display nuisance — it makes that lookup ambiguous. Checked here for
+  // instant feedback; the backend re-checks and is the actual guard.
+  const isDuplicateLocationName = (name: string, excludeId?: string) => {
+    const normalized = name.trim().toLowerCase();
+    return locations.some(
+      (loc) => loc.id !== excludeId && (loc.location_name ?? "").trim().toLowerCase() === normalized
+    );
+  };
+
   const handleAddLocation = async () => {
     const name = newLocationName.trim();
 
     if (!name) return;
+
+    if (isDuplicateLocationName(name)) {
+      toast({
+        title: "Duplicate location",
+        description: `A location named "${name}" already exists.`,
+        variant: "destructive",
+      });
+      return;
+    }
 
     try {
       const res = await axios.post("/api/locations", {
@@ -971,7 +994,9 @@ const Settings = () => {
       toast({
         title: "Error",
         description:
-          error.response?.data?.message || "Failed to add location",
+          error.response?.data?.errors?.location_name?.[0] ||
+          error.response?.data?.message ||
+          "Failed to add location",
         variant: "destructive",
       });
     }
@@ -989,6 +1014,16 @@ const Settings = () => {
     field: string,
     value: any
   ) => {
+    if (field === "location_name" && isDuplicateLocationName(value, id)) {
+      toast({
+        title: "Duplicate location",
+        description: `A location named "${value.trim()}" already exists.`,
+        variant: "destructive",
+      });
+      loadLocations(); // revert the rejected edit still showing in the input
+      return;
+    }
+
     try {
       await axios.put(`/api/locations/${id}`, { [field]: value });
 
@@ -1004,9 +1039,13 @@ const Settings = () => {
 
       toast({
         title: "Error",
-        description: error.response?.data?.message || "Failed to update location",
+        description:
+          error.response?.data?.errors?.location_name?.[0] ||
+          error.response?.data?.message ||
+          "Failed to update location",
         variant: "destructive",
       });
+      loadLocations(); // revert the rejected edit still showing in the input
     }
   };
 
@@ -1807,6 +1846,24 @@ const Settings = () => {
                     onClick={() => handleToggleNotification("daily_reports_enabled")}
                   >
                     {orgSettings.daily_reports_enabled ? "Enabled" : "Disabled"}
+                  </Button>
+                </div>
+                <Separator />
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-medium">Manual Batch Number Entry</p>
+                    <p className="text-sm text-muted-foreground">
+                      Allow permitted users to type a batch number at job creation, instead of always
+                      auto-generating one at Production Receipt
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!canManageGeneral}
+                    onClick={() => handleToggleNotification("job_batch_number_manual_entry_enabled")}
+                  >
+                    {orgSettings.job_batch_number_manual_entry_enabled ? "Enabled" : "Disabled"}
                   </Button>
                 </div>
               </CardContent>

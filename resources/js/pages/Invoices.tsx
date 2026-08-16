@@ -68,6 +68,7 @@ interface InvoiceItem {
   description: string;
   hsn: string;
   material: string;
+  batchNumber?: string;
   quantity: number;
   rate: number;
   amount: number;
@@ -487,6 +488,7 @@ const currencySymbol = getSymbolFromCurrency(
         description: item.description || "",
         hsn: item.hsn || "",
         material: item.material || "",
+        batchNumber: item.batch_number || "",
         quantity: Number(item.quantity) || 0,
         rate: Number(item.rate) || 0,
         amount: Number(item.amount) || 0,
@@ -642,6 +644,7 @@ const currencySymbol = getSymbolFromCurrency(
           description: item.description || "",
           hsn: item.hsn || "",
           material: item.material || "",
+          batch_number: item.batchNumber || (item as any).batch_number || "",
           quantity: Number(item.quantity) || 0,
           rate: Number(item.rate) || 0,
           amount: Number(item.amount) || 0,
@@ -1738,6 +1741,7 @@ const currencySymbol = getSymbolFromCurrency(
                     <td>
                         <strong>${item.description}</strong>
                         ${item.hsn ? `<br><span style="color:#8a9099;">HSN: ${item.hsn}</span>` : ''}
+                        ${(item.batchNumber || (item as any).batch_number) ? `<br><span style="color:#8a9099;">Batch: ${item.batchNumber || (item as any).batch_number}</span>` : ''}
                     </td>
                     <td class="num">${item.quantity}</td>
                     <td class="num">${formatPrintMoney(item.rate)}</td>

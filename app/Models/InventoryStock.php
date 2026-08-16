@@ -15,11 +15,14 @@ class InventoryStock extends Model
          'user_id',
         'location_id',
         'item_code',
+        'parent_item_code',
+        'sku',
         'item_name',
+        'variant_name',
+        'variant_attributes',
         'description',
         'item_type',
         'item_mode',
-        'auto_generate_serial',
         'quantity_on_hand',
         'allocated_quantity',
         'committed_quantity',
@@ -56,7 +59,6 @@ class InventoryStock extends Model
         'variant_attributes' => 'array',
         'qty_to_add' => 'integer',
 'receipt_date' => 'date',
-        'auto_generate_serial' => 'boolean',
     ];
 
     /**
@@ -101,5 +103,11 @@ public function boms()
 public function stock_transactions()
 {
     return $this->hasMany(StockTransaction::class, 'item_code', 'item_code');
+}
+
+// Generated variant rows of this item (see InventoryStockController::generateVariants).
+public function variants()
+{
+    return $this->hasMany(InventoryStock::class, 'parent_item_code', 'item_code');
 }
 }

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\JobAllocation;
 use App\Models\InventoryStock;
 use App\Models\StockTransaction;
+use App\Services\InventoryStockGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -123,8 +124,20 @@ class JobAllocationController extends Controller
                 ->lockForUpdate()
                 ->first();
 
+            // The allocation-remaining check above doesn't guarantee real
+            // on-hand covers it — allocated_quantity can drift ahead of
+            // physical stock (e.g. another job over-reserved it first).
+            if ($stock && InventoryStockGuard::wouldGoNegative($stock, -$issuedQty)) {
+                DB::rollBack();
+
+                return response()->json([
+                    'message' => InventoryStockGuard::message($stock, -$issuedQty),
+                    'available' => (float) $stock->quantity_on_hand,
+                ], 422);
+            }
+
             if ($stock) {
-                $stock->quantity_on_hand = max(0, (float) $stock->quantity_on_hand - $issuedQty);
+                $stock->quantity_on_hand = (float) $stock->quantity_on_hand - $issuedQty;
                 $stock->allocated_quantity = max(0, (float) $stock->allocated_quantity - $issuedQty);
                 $stock->save();
             }

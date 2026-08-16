@@ -2,7 +2,7 @@ import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, Plus, Mail, Phone, Pencil, Trash2, RotateCcw, Eye, DollarSign, Clock, CreditCard } from "lucide-react";
+import { Search, Plus, Mail, Phone, Pencil, Trash2, RotateCcw, Eye, DollarSign, Clock, CreditCard, Download, Upload, FileText } from "lucide-react";
 import axios from "axios";
 import { Money } from "@/components/Money";
 import {
@@ -89,9 +89,27 @@ interface CustomerDetailDialogProps {
 
 
 
+interface ImportRowIssue {
+  row: number;
+  customer_name: string;
+  messages?: string[];
+  action?: "skipped";
+  matched?: string;
+}
+
+interface ImportResult {
+  total: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  errors: ImportRowIssue[];
+  duplicates: ImportRowIssue[];
+}
+
 const Customers = () => {
   const { toast } = useToast();
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -279,6 +297,39 @@ const Customers = () => {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleExportCustomers = () => {
+    window.location.href = "/api/customers/export";
+  };
+
+  const handleDownloadCustomerSample = () => {
+    window.location.href = "/api/customers/sample-template";
+  };
+
+  const handleImportCustomers = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const { data } = await axios.post<ImportResult>("/api/customers/import", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+
+      setImportResult(data);
+      await fetchCustomers();
+    } catch (error: any) {
+      toast({
+        title: "Import Failed",
+        description: error.response?.data?.message || error.message,
+        variant: "destructive",
+      });
+    } finally {
+      event.target.value = "";
     }
   };
 
@@ -800,7 +851,29 @@ const Customers = () => {
               Manage your customer relationships
             </p>
           </div>
-          <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={handleExportCustomers} className="shadow-sm">
+              <Download className="h-4 w-4 mr-2" />
+              Export
+            </Button>
+            <Button variant="outline" onClick={handleDownloadCustomerSample} title="Download a sample CSV showing the expected import format">
+              <FileText className="h-4 w-4 mr-2" />
+              Sample Format
+            </Button>
+            <Button variant="outline" asChild>
+              <label htmlFor="customer-import-file" className="cursor-pointer">
+                <Upload className="h-4 w-4 mr-2" />
+                Import
+                <input
+                  id="customer-import-file"
+                  type="file"
+                  accept=".csv"
+                  className="hidden"
+                  onChange={handleImportCustomers}
+                />
+              </label>
+            </Button>
+            <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
             <DialogTrigger asChild>
               <Button>
                 <Plus className="h-4 w-4 mr-2" />
@@ -1280,6 +1353,7 @@ const Customers = () => {
               </div>
             </DialogContent>
           </Dialog>
+          </div>
         </div>
 
         {/* Financial Panel */}
@@ -1914,6 +1988,62 @@ const Customers = () => {
           open={isViewDialogOpen}
           onOpenChange={setIsViewDialogOpen}
         />
+
+        <Dialog open={!!importResult} onOpenChange={(open) => !open && setImportResult(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Import complete</DialogTitle>
+            </DialogHeader>
+            {importResult && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-4 gap-2 text-center rounded-md border p-3">
+                  <div>
+                    <div className="text-lg font-semibold">{importResult.total}</div>
+                    <div className="text-xs text-muted-foreground">Total</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-green-700">{importResult.imported}</div>
+                    <div className="text-xs text-muted-foreground">Imported</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-destructive">{importResult.failed}</div>
+                    <div className="text-xs text-muted-foreground">Failed</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-amber-600">{importResult.duplicates.length}</div>
+                    <div className="text-xs text-muted-foreground">Duplicates</div>
+                  </div>
+                </div>
+
+                {importResult.errors.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Failed rows — what's missing</div>
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {importResult.errors.map((e, idx) => (
+                        <div key={idx} className="text-xs rounded bg-destructive/10 text-destructive p-2">
+                          Row {e.row}{e.customer_name ? ` (${e.customer_name})` : ""}: {(e.messages ?? []).join("; ")}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {importResult.duplicates.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Skipped — already exist</div>
+                    <div className="max-h-32 overflow-y-auto space-y-1">
+                      {importResult.duplicates.map((d, idx) => (
+                        <div key={idx} className="text-xs rounded bg-amber-500/10 text-amber-700 p-2">
+                          Row {d.row} ({d.customer_name}) — matches {d.matched}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
 
       </div>
     </Layout>

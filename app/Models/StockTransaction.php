@@ -22,6 +22,7 @@ class StockTransaction extends Model
         'transaction_type',
         'reference_type',
         'reference_number',
+        'batch_number',
         'quantity',
         'unit_cost',
         'transaction_date',

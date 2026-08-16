@@ -10,6 +10,8 @@ use App\Models\Customer;
 use App\Models\InventoryStock;
 use App\Models\StockTransaction;
 use App\Models\User;
+use App\Services\BatchStockService;
+use App\Services\InventoryStockGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
@@ -69,6 +71,7 @@ class DeliveryChallanController extends Controller
                 'description' => $item['item_name'] ?? $itemCode ?? '',
                 'hsn' => '',
                 'material' => $itemCode ?? '',
+                'batch_number' => $item['batch_number'] ?? null,
                 'quantity' => $qty,
                 'rate' => $rate,
                 'amount' => $qty * $rate,
@@ -145,6 +148,7 @@ class DeliveryChallanController extends Controller
     {
         $request->validate([
             'order_package_id' => 'required',
+            'batch_selections' => 'sometimes|array',
         ]);
 
         DB::beginTransaction();
@@ -176,9 +180,35 @@ class DeliveryChallanController extends Controller
 
             $items = is_array($package->items) ? $package->items : (json_decode($package->items, true) ?: []);
 
+            // Validate every line can actually be dispatched before touching
+            // any of them — a partially-applied Delivery Challan (some
+            // items dispatched, one silently short) would be worse than
+            // rejecting the whole thing up front.
+            $errors = [];
+            foreach ($items as $item) {
+                $itemCode = $item['item_code'] ?? null;
+                $packedQty = (float) ($item['packed_quantity'] ?? 0);
+                if (!$itemCode || $packedQty <= 0) {
+                    continue;
+                }
+
+                $stock = InventoryStock::where('user_id', Auth::id())->where('item_code', $itemCode)->first();
+                if ($stock && InventoryStockGuard::wouldGoNegative($stock, -$packedQty)) {
+                    $errors[] = ['item_code' => $itemCode, 'message' => InventoryStockGuard::message($stock, -$packedQty)];
+                }
+            }
+
+            if (!empty($errors)) {
+                DB::rollBack();
+                return response()->json([
+                    'message' => 'This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding.',
+                    'errors' => $errors,
+                ], 422);
+            }
+
             $dcNumber = $this->generateDeliveryChallanNumber();
 
-            foreach ($items as $item) {
+            foreach ($items as $index => $item) {
                 $itemCode = $item['item_code'] ?? null;
                 $packedQty = (float) ($item['packed_quantity'] ?? 0);
 
@@ -192,9 +222,29 @@ class DeliveryChallanController extends Controller
                     ->first();
 
                 if ($stock) {
-                    $stock->quantity_on_hand = max(0, (float) $stock->quantity_on_hand - $packedQty);
+                    // Already validated above — no more max(0, …) masking a
+                    // shortfall that should have been blocked instead.
+                    $stock->quantity_on_hand = (float) $stock->quantity_on_hand - $packedQty;
                     $stock->save();
                 }
+
+                // Draws down the Batch Master (item_batches) alongside the
+                // aggregate stock decrement above — a no-op for items
+                // without batch tracking enabled. Manual pick if the user
+                // chose one, otherwise FEFO across the item's batches. The
+                // breakdown returned here is what actually went out, so
+                // it's recorded against this DC everywhere the batch needs
+                // to be traceable later (the transaction ledger, the DC's
+                // own item line, and from there the invoice).
+                $drawn = BatchStockService::consume(
+                    $itemCode,
+                    $packedQty,
+                    $request->input("batch_selections.$itemCode"),
+                    null,
+                    'Delivery Challan',
+                    $dcNumber
+                );
+                $batchNumber = !empty($drawn) ? implode(', ', array_column($drawn, 'batch_number')) : null;
 
                 StockTransaction::create([
                     'user_id' => Auth::id(),
@@ -202,10 +252,13 @@ class DeliveryChallanController extends Controller
                     'transaction_type' => 'Delivery',
                     'reference_type' => 'Delivery Challan',
                     'reference_number' => $dcNumber,
+                    'batch_number' => $batchNumber,
                     'quantity' => -$packedQty,
                     'transaction_date' => now(),
                     'notes' => "Delivered {$packedQty} via package {$package->package_slip}",
                 ]);
+
+                $items[$index]['batch_number'] = $batchNumber;
             }
 
             $dc = DeliveryChallan::create([

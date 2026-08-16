@@ -108,10 +108,22 @@ interface OrderPackagesTabProps {
   orders: Order[];
 }
 
+// item_code -> its available batches, nearest expiry first (FEFO order) —
+// mirrors DeliveryChallanTab.tsx's batch picker exactly.
+interface AvailableBatch {
+  batch_number: string;
+  quantity: number;
+  expiration_date: string | null;
+}
+
 const OrderPackagesTab = ({ orders: propOrders }: OrderPackagesTabProps) => {
   const [packages, setPackages] = useState<OrderPackage[]>([]);
   const [dcByPackage, setDcByPackage] = useState<Record<string, string>>({});
   const [generatingDcFor, setGeneratingDcFor] = useState<string | null>(null);
+  const [dcDialogOpen, setDcDialogOpen] = useState(false);
+  const [dcDialogPackage, setDcDialogPackage] = useState<OrderPackage | null>(null);
+  const [batchesByItem, setBatchesByItem] = useState<Map<string, AvailableBatch[]>>(new Map());
+  const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
   const [selectedPackages, setSelectedPackages] = useState<Set<string>>(new Set());
   const [newPackageOpen, setNewPackageOpen] = useState(false);
   const [scanModeActive, setScanModeActive] = useState(false);
@@ -858,10 +870,58 @@ if (order) {
 }, [orders]);
 
   const handleGenerateDeliveryChallan = async (pkg: OrderPackage) => {
-    setGeneratingDcFor(pkg.id);
+    setDcDialogPackage(pkg);
+    setBatchSelections({});
+    setDcDialogOpen(true);
+
+    // Batch availability for FEFO display/override — items without batch
+    // tracking simply won't appear in this map, and their row shows no
+    // batch picker at all.
     try {
-      const response = await axios.post("/api/delivery-challans", { order_package_id: pkg.id });
+      const batchRes = await axios.get("/api/batches");
+      const grouped = new Map<string, AvailableBatch[]>();
+      (batchRes.data?.batches || []).forEach((b: any) => {
+        const key = String(b.item_code || "").toUpperCase();
+        const list = grouped.get(key) || [];
+        list.push({
+          batch_number: b.batch_number,
+          quantity: Number(b.quantity),
+          expiration_date: b.expiration_date,
+        });
+        grouped.set(key, list);
+      });
+      // Nearest expiry first, no-expiry batches last — mirrors
+      // BatchStockService::consume's FEFO ordering server-side.
+      grouped.forEach((list) => list.sort((a, b) => {
+        if (!a.expiration_date) return 1;
+        if (!b.expiration_date) return -1;
+        return a.expiration_date.localeCompare(b.expiration_date);
+      }));
+      setBatchesByItem(grouped);
+    } catch {
+      setBatchesByItem(new Map());
+    }
+  };
+
+  const updateBatchSelection = (itemCode: string, value: string) => {
+    setBatchSelections((prev) => ({ ...prev, [itemCode]: value === "auto" ? "" : value }));
+  };
+
+  const confirmGenerateDeliveryChallan = async () => {
+    if (!dcDialogPackage) return;
+    setGeneratingDcFor(dcDialogPackage.id);
+    try {
+      // Omit keys left on "Auto" — absence means FEFO server-side.
+      const batch_selections = Object.fromEntries(
+        Object.entries(batchSelections).filter(([, v]) => v)
+      );
+      const response = await axios.post("/api/delivery-challans", {
+        order_package_id: dcDialogPackage.id,
+        batch_selections,
+      });
       toast.success("Delivery Challan generated", { description: response.data?.dc_number });
+      setDcDialogOpen(false);
+      setDcDialogPackage(null);
       await fetchDeliveryChallans();
     } catch (error: any) {
       toast.error("Error", {
@@ -2277,6 +2337,80 @@ window.onload = async function () {
           <div className="flex justify-end gap-3">
             <Button variant="outline" onClick={() => setShipmentDialogOpen(false)}>Cancel</Button>
             <Button onClick={confirmShipment} disabled={loading}>Confirm Shipment</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delivery Challan batch-selection dialog */}
+      <Dialog open={dcDialogOpen} onOpenChange={setDcDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Generate Delivery Challan</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <p className="text-sm text-muted-foreground">
+              {dcDialogPackage?.package_slip} — {dcDialogPackage?.order_number}. This will deduct
+              the delivered quantities from inventory stock.
+            </p>
+            {dcDialogPackage && dcDialogPackage.items?.length > 0 && (
+              <div className="border rounded-md">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-xs">Item</TableHead>
+                      <TableHead className="text-xs text-right">Qty</TableHead>
+                      <TableHead className="text-xs">Batch</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {dcDialogPackage.items.map((item: any, idx: number) => {
+                      const itemCode = item.item_code || item.itemCode || "";
+                      const available = batchesByItem.get(itemCode.toUpperCase());
+                      return (
+                        <TableRow key={itemCode || idx}>
+                          <TableCell className="text-xs">{item.item_name || item.itemName || itemCode}</TableCell>
+                          <TableCell className="text-xs text-right">
+                            {item.packed_quantity ?? item.packed} {item.uom || ""}
+                          </TableCell>
+                          <TableCell>
+                            {!available || available.length === 0 ? (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            ) : (
+                              <Select
+                                value={batchSelections[itemCode] || "auto"}
+                                onValueChange={(v) => updateBatchSelection(itemCode, v)}
+                              >
+                                <SelectTrigger className="h-8 w-40 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="auto">Auto (FEFO)</SelectItem>
+                                  {available.map((b) => (
+                                    <SelectItem key={b.batch_number} value={b.batch_number}>
+                                      {b.batch_number} ({b.quantity})
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+          <div className="flex justify-end gap-3">
+            <Button variant="outline" onClick={() => setDcDialogOpen(false)}>Cancel</Button>
+            <Button
+              onClick={confirmGenerateDeliveryChallan}
+              disabled={!dcDialogPackage || generatingDcFor === dcDialogPackage?.id}
+            >
+              <FileText className="h-4 w-4 mr-1" />
+              {generatingDcFor === dcDialogPackage?.id ? "Generating..." : "Generate"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

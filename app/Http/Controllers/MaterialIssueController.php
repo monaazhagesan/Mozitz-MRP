@@ -135,7 +135,7 @@ class MaterialIssueController extends Controller
             if (!empty($errors)) {
                 DB::rollBack();
                 return response()->json([
-                    'message' => 'One or more items exceed issuable quantity',
+                    'message' => 'This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding.',
                     'errors' => $errors,
                 ], 422);
             }

@@ -52,6 +52,7 @@ class OrganizationSettingsController extends Controller
             'date_format' => 'nullable|string|in:DD/MM/YYYY,MM/DD/YYYY,YYYY-MM-DD',
             'default_sales_tax_rate_id' => 'nullable|string|exists:tax_rates,id',
             'default_purchase_tax_rate_id' => 'nullable|string|exists:tax_rates,id',
+            'job_batch_number_manual_entry_enabled' => 'sometimes|boolean',
         ]);
 
         $organization->update($data);

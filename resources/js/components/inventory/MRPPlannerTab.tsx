@@ -5,6 +5,8 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import axios from "axios";
@@ -52,10 +54,11 @@ import {
   GitBranch,
   MapPin,
   Wallet,
+  Layers,
 
   Info,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import ItemTransactionsTab from "@/components/inventory/ItemTransactionsTab";
 import { ClipboardList, Lock } from "lucide-react";
 import { BomMaterialsEditor } from "@/components/bom/BomMaterialsEditor";
@@ -81,6 +84,32 @@ type MRPItem = {
   unit_cost: number | null;
   uom: string | null;
   barcode?: string | null;
+  // Mandatory on every item (see InventoryStockController::store()'s
+  // generateSku() fallback) — Auto Generate leaves this blank and lets the
+  // backend assign one; Manual requires the user to fill it in.
+  sku?: string | null;
+  // "batch" | "variant" | null — item master's tracking mode. Batches can
+  // only be recorded for items where this is "batch" (see ItemBatchController::validateLine).
+  item_mode?: string | null;
+};
+
+// A generated variant — a full inventory_stock row in its own right (see
+// InventoryStockController::generateVariants), just linked back to its
+// parent item by item_code.
+type VariantRow = {
+  id: string;
+  item_code: string;
+  item_name: string;
+  variant_name: string | null;
+  quantity_on_hand: number;
+  uom: string | null;
+};
+
+// One editable row in the "Variant setup" modal, before generation —
+// values stay a raw comma-separated string while the user is typing.
+type VariantOptionDraft = {
+  name: string;
+  values: string;
 };
 
 type BarcodeSettings = {
@@ -226,6 +255,20 @@ function generateItemCode(type: string, items: MRPItem[]) {
     .filter((n) => !isNaN(n));
   const max = numbers.length ? Math.max(...numbers) : 0;
   return `${prefix}-${String(max + 1).padStart(4, "0")}`;
+}
+
+// Live preview only, for the "Auto Generate" SKU option — same
+// next-number-from-existing-items shape as generateItemCode/generateBarcode
+// above. The backend (InventoryStockController::generateSku()) is the real
+// source of truth and re-generates its own value when sku is left blank, so
+// a stale preview here can never cause a collision.
+function generateSku(items: MRPItem[]) {
+  const numbers = items
+    .filter((i) => i.sku?.startsWith("SKU-"))
+    .map((i) => Number(i.sku?.split("-")[1]))
+    .filter((n) => !isNaN(n));
+  const max = numbers.length ? Math.max(...numbers) : 0;
+  return `SKU-${String(max + 1).padStart(4, "0")}`;
 }
 
 // ─────────────────────────────────────────────
@@ -388,6 +431,8 @@ const emptyItem: Omit<MRPItem, "id"> = {
   location_id: null,
   uom: "Nos",
   barcode: "",
+  sku: "",
+  item_mode: null,
 };
 
 const ACTIVE_JOB_STATUSES = new Set(["Pending", "In Progress"]);
@@ -417,6 +462,7 @@ type AddItemDialogProps = {
   items: MRPItem[];
   locations: { id: string; location_name: string }[];
   receiptType: string;
+  hasBatchesMap: Record<string, boolean>;
 
   materialRows: NewMaterialRow[];
 setMaterialRows: React.Dispatch<React.SetStateAction<NewMaterialRow[]>>;
@@ -448,6 +494,10 @@ setStockUom: React.Dispatch<React.SetStateAction<string>>;
 addQty: number;
 setAddQty: React.Dispatch<React.SetStateAction<number>>;
   onSave: () => Promise<void>;
+  // Variant rows are created/deleted immediately (independent of this
+  // dialog's own Save button) — this lets the main item list pick them up
+  // right away instead of only on the next full reload.
+  onItemsChanged?: () => void;
 };
 
 function AddItemDialog({
@@ -457,10 +507,12 @@ function AddItemDialog({
   editing,
    saving,
   onSave,
+  onItemsChanged,
   setEditing,
   items,
   locations,
   receiptType,
+  hasBatchesMap,
   materialRows,
 setMaterialRows,
 materialsEditorRef,
@@ -490,11 +542,54 @@ setAddQty,
   const [mainTab, setMainTab] = useState<"new" | "stock">("new");
   // Which step (only relevant for Product new items)
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  // SKU: Auto Generate (default) leaves editing.sku blank and lets the
+  // backend assign one; Manual requires the user to fill it in below.
+  const [skuMode, setSkuMode] = useState<"auto" | "manual">("auto");
   // BOM rows
   // Add-stock panel state
   const [stockItem, setStockItem] = useState<{ cur: number; uom: string } | null>(null);
   const isProduct = MANUFACTURED_ITEM_TYPES.includes(editing?.item_type ?? "");
   const bomIsActive = editingBomStatus === "Active";
+
+  // Batch tracking: locked off for variant-tracked items (mutually
+  // exclusive, enforced server-side in ItemBatchController::validateLine),
+  // and locked ON (can't be switched off) once real batches already exist
+  // for this item — turning it off would orphan them.
+  const isVariantTracked = editing?.item_mode === "variant";
+  const itemHasBatches = !isNew && !!editing?.item_code && !!hasBatchesMap[editing.item_code];
+
+  // Variants: each generated row is a full inventory_stock item in its own
+  // right (see InventoryStockController::generateVariants) — this dialog
+  // just fetches/displays the ones linked back to the item being edited.
+  const [variants, setVariants] = useState<VariantRow[]>([]);
+  const [loadingVariants, setLoadingVariants] = useState(false);
+  const [wantsVariants, setWantsVariants] = useState(false);
+  const [variantSetupOpen, setVariantSetupOpen] = useState(false);
+  const [variantOptionDrafts, setVariantOptionDrafts] = useState<VariantOptionDraft[]>([
+    { name: "", values: "" },
+  ]);
+  const [generatingVariants, setGeneratingVariants] = useState(false);
+
+  const loadVariants = async (itemId: string) => {
+    setLoadingVariants(true);
+    try {
+      const res = await axios.get(`/api/inventory-stock/${itemId}/variants`);
+      const rows: VariantRow[] = (res.data?.data ?? []).map((v: any) => ({
+        id: v.id,
+        item_code: v.item_code,
+        item_name: v.item_name,
+        variant_name: v.variant_name,
+        quantity_on_hand: Number(v.quantity_on_hand ?? 0),
+        uom: v.uom,
+      }));
+      setVariants(rows);
+      setWantsVariants(rows.length > 0);
+    } catch {
+      setVariants([]);
+    } finally {
+      setLoadingVariants(false);
+    }
+  };
 
   // Reset when dialog opens/closes
  useEffect(() => {
@@ -503,13 +598,84 @@ setAddQty,
     setStep(1);
     setStockItem(null);
     setAddQty(0);
+    setVariantSetupOpen(false);
+    setVariantOptionDrafts([{ name: "", values: "" }]);
 
     if (isNew) {
       setMaterialRows([]);
       setOperationRows([]);
+      setVariants([]);
+      setWantsVariants(false);
+      setSkuMode("auto");
+    } else if (editing?.id) {
+      loadVariants(editing.id);
+      setSkuMode(editing?.sku?.trim() ? "manual" : "auto");
     }
   }
-}, [open, isNew]);
+}, [open, isNew, editing?.id]);
+
+  const previewVariantCount = useMemo(() => {
+    const optionValueCounts = variantOptionDrafts
+      .filter((o) => o.name.trim())
+      .map((o) => o.values.split(",").map((v) => v.trim()).filter(Boolean).length)
+      .filter((n) => n > 0);
+    if (optionValueCounts.length === 0) return 0;
+    return optionValueCounts.reduce((a, b) => a * b, 1);
+  }, [variantOptionDrafts]);
+
+  const canGenerateVariants = previewVariantCount > 0;
+
+  const handleGenerateVariants = async () => {
+    if (!editing?.id) return;
+    const options = variantOptionDrafts
+      .map((o) => ({
+        name: o.name.trim(),
+        values: o.values.split(",").map((v) => v.trim()).filter(Boolean),
+      }))
+      .filter((o) => o.name && o.values.length > 0);
+
+    if (options.length === 0) {
+      toast.error("Add at least one option with a name and values");
+      return;
+    }
+
+    setGeneratingVariants(true);
+    try {
+      await axios.post(`/api/inventory-stock/${editing.id}/generate-variants`, { options });
+      toast.success("Variants generated");
+      setVariantSetupOpen(false);
+      await loadVariants(editing.id);
+      onItemsChanged?.();
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Failed to generate variants");
+    } finally {
+      setGeneratingVariants(false);
+    }
+  };
+
+  const handleDeleteAllVariants = async () => {
+    if (!editing?.id) return;
+    try {
+      await axios.delete(`/api/inventory-stock/${editing.id}/variants`);
+      setVariants([]);
+      setWantsVariants(false);
+      toast.success("Variants removed");
+      onItemsChanged?.();
+    } catch {
+      toast.error("Failed to remove variants");
+    }
+  };
+
+  const handleDeleteVariantRow = async (variantId: string) => {
+    try {
+      await axios.delete(`/api/inventory-stock/${variantId}`);
+      setVariants((prev) => prev.filter((v) => v.id !== variantId));
+      toast.success("Variant deleted");
+      onItemsChanged?.();
+    } catch {
+      toast.error("Failed to delete variant");
+    }
+  };
 
   // Live preview calculations
   const onHand = Number(editing?.on_hand ?? 0);
@@ -531,6 +697,10 @@ const netRequirement = Math.max(
 );
 
   const handleSubmit = async () => {
+    if (skuMode === "manual" && !editing?.sku?.trim()) {
+      toast.error("SKU is required when Manual is selected");
+      return;
+    }
     if (mainTab === "stock") {
   await onSave();
   return;
@@ -594,6 +764,7 @@ const netRequirement = Math.max(
   // ── render ────────────────────────────────────
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className={`${step === 3 && mainTab === "new" ? "max-w-4xl" : "max-w-2xl"} max-h-[93vh] overflow-hidden flex flex-col p-0 gap-0`}>
         {/* ── HEADER ── */}
@@ -687,6 +858,46 @@ const netRequirement = Math.max(
                     onChange={(e) =>
                       setEditing({ ...editing, barcode: e.target.value })
                     }
+                  />
+                </div>
+
+                {/* SKU (mandatory) — Auto Generate or Manual entry, the
+                    latter validated unique server-side (InventoryStockController::validateData) */}
+                <div className="flex flex-col gap-1 col-span-2">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      SKU <span className="text-destructive">*</span>
+                    </Label>
+                    <RadioGroup
+                      value={skuMode}
+                      onValueChange={(v: "auto" | "manual") => {
+                        setSkuMode(v);
+                        if (v === "auto") {
+                          setEditing({ ...editing, sku: "" });
+                        }
+                      }}
+                      className="flex items-center gap-3"
+                    >
+                      <div className="flex items-center gap-1">
+                        <RadioGroupItem value="auto" id="sku-mode-auto" className="h-3.5 w-3.5" />
+                        <Label htmlFor="sku-mode-auto" className="text-[11px] font-normal cursor-pointer">
+                          Auto Generate
+                        </Label>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <RadioGroupItem value="manual" id="sku-mode-manual" className="h-3.5 w-3.5" />
+                        <Label htmlFor="sku-mode-manual" className="text-[11px] font-normal cursor-pointer">
+                          Manual
+                        </Label>
+                      </div>
+                    </RadioGroup>
+                  </div>
+                  <Input
+                    value={skuMode === "auto" ? generateSku(items) : editing.sku ?? ""}
+                    disabled={skuMode === "auto"}
+                    placeholder={skuMode === "manual" ? "Enter a unique SKU" : undefined}
+                    className={skuMode === "auto" ? "bg-muted opacity-80 cursor-not-allowed" : ""}
+                    onChange={(e) => setEditing({ ...editing, sku: e.target.value })}
                   />
                 </div>
 
@@ -870,6 +1081,132 @@ const netRequirement = Math.max(
                   </span>
                 </div>
               </div>
+
+              {/* Divider */}
+              <div className="border-t border-border my-4" />
+
+              {/* Section: Tracking */}
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
+                <ClipboardList className="h-3 w-3" /> Tracking
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {/* Batch tracking */}
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-4 py-2.5">
+                  <div className="flex flex-col gap-0.5">
+                    <Label className="text-[13px] font-medium">Batch tracking</Label>
+                    <span className="text-[11px] text-muted-foreground">
+                      {isVariantTracked
+                        ? "Not available — this item is tracked by variant instead."
+                        : itemHasBatches
+                        ? "This item already has recorded batches, so tracking can't be turned off here."
+                        : "Track this item's stock in batches/lots (expiry, batch number)."}
+                    </span>
+                  </div>
+                  <Switch
+                    checked={editing.item_mode === "batch"}
+                    disabled={isVariantTracked || itemHasBatches}
+                    onCheckedChange={(checked) =>
+                      setEditing({ ...editing, item_mode: checked ? "batch" : null })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Divider */}
+              <div className="border-t border-border my-4" />
+
+              {/* Section: Variants */}
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
+                <Layers className="h-3 w-3" /> Variants
+              </div>
+
+              {isNew ? (
+                <p className="text-[12px] text-muted-foreground border border-dashed border-border rounded-lg px-4 py-3">
+                  Save this item first — you can come back here to set up variants once it exists.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Checkbox
+                      id="wants-variants"
+                      checked={wantsVariants}
+                      disabled={loadingVariants}
+                      onCheckedChange={(checked) => {
+                        if (checked) {
+                          setWantsVariants(true);
+                          if (variants.length === 0) setVariantSetupOpen(true);
+                        } else if (variants.length > 0) {
+                          if (
+                            confirm(
+                              `Remove all ${variants.length} generated variant(s) of this item? This can't be undone.`
+                            )
+                          ) {
+                            handleDeleteAllVariants();
+                          }
+                        } else {
+                          setWantsVariants(false);
+                        }
+                      }}
+                    />
+                    <Label htmlFor="wants-variants" className="text-[13px] font-medium cursor-pointer">
+                      Does this item come in different colors, sizes or similar?
+                    </Label>
+                  </div>
+
+                  {wantsVariants && variants.length > 0 && (
+                    <div className="border border-border rounded-lg overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-[11px]">Variant</TableHead>
+                            <TableHead className="text-[11px]">Item code</TableHead>
+                            <TableHead className="text-[11px] text-right">In stock</TableHead>
+                            <TableHead className="text-[11px] w-10" />
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {variants.map((v) => (
+                            <TableRow key={v.id}>
+                              <TableCell className="text-[12px]">{v.variant_name}</TableCell>
+                              <TableCell className="text-[12px] font-mono">{v.item_code}</TableCell>
+                              <TableCell className="text-[12px] text-right">
+                                {v.quantity_on_hand} {v.uom}
+                              </TableCell>
+                              <TableCell>
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-red-600"
+                                  title="Delete this variant"
+                                  onClick={() => {
+                                    if (confirm(`Delete variant "${v.variant_name}"?`)) {
+                                      handleDeleteVariantRow(v.id);
+                                    }
+                                  }}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+
+                  {wantsVariants && variants.length === 0 && !loadingVariants && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-fit"
+                      onClick={() => setVariantSetupOpen(true)}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1.5" /> Set up variants
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1203,6 +1540,97 @@ const netRequirement = Math.max(
         </div>
       </DialogContent>
     </Dialog>
+
+    {/* ── VARIANT SETUP MODAL ── */}
+    <Dialog
+      open={variantSetupOpen}
+      onOpenChange={(v) => {
+        setVariantSetupOpen(v);
+        if (!v && variants.length === 0) setWantsVariants(false);
+      }}
+    >
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Variant setup</DialogTitle>
+          <DialogDescription>
+            Define the options that make up each variant of{" "}
+            <strong>{editing?.item_name || "this item"}</strong>, then generate them.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-[1fr_1.4fr_auto] gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <span>Variant option</span>
+            <span>Option values, separated by commas</span>
+            <span />
+          </div>
+
+          {variantOptionDrafts.map((opt, idx) => (
+            <div key={idx} className="grid grid-cols-[1fr_1.4fr_auto] gap-2 items-center">
+              <Input
+                placeholder="e.g. Color"
+                value={opt.name}
+                onChange={(e) =>
+                  setVariantOptionDrafts((prev) =>
+                    prev.map((o, i) => (i === idx ? { ...o, name: e.target.value } : o))
+                  )
+                }
+              />
+              <Input
+                placeholder="e.g. Red, Green, Blue"
+                value={opt.values}
+                onChange={(e) =>
+                  setVariantOptionDrafts((prev) =>
+                    prev.map((o, i) => (i === idx ? { ...o, values: e.target.value } : o))
+                  )
+                }
+              />
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-8 w-8 text-red-600"
+                disabled={variantOptionDrafts.length === 1}
+                onClick={() => setVariantOptionDrafts((prev) => prev.filter((_, i) => i !== idx))}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ))}
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="w-fit text-primary"
+            onClick={() => setVariantOptionDrafts((prev) => [...prev, { name: "", values: "" }])}
+          >
+            <Plus className="h-3.5 w-3.5 mr-1.5" /> Add another option
+          </Button>
+
+          {previewVariantCount > 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              Will generate <strong className="text-foreground">{previewVariantCount}</strong> variant(s).
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setVariantSetupOpen(false);
+              if (variants.length === 0) setWantsVariants(false);
+            }}
+            disabled={generatingVariants}
+          >
+            Cancel
+          </Button>
+          <Button onClick={handleGenerateVariants} disabled={generatingVariants || !canGenerateVariants}>
+            {generatingVariants ? "Generating…" : "Generate variants"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }
 
@@ -1233,6 +1661,9 @@ export default function MRPPlannerTab() {
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<MRPItem | null>(null);
   const [isNew, setIsNew] = useState(false);
+  // item_code -> already has recorded batches. Used to lock the item form's
+  // Batch tracking switch off once turning it off would orphan real batches.
+  const [hasBatchesMap, setHasBatchesMap] = useState<Record<string, boolean>>({});
 
   const [locations, setLocations] = useState<{ id: string; location_name: string }[]>([]);
   // Per-location stock quantities (warehouse_stock rows), used to scope the
@@ -1241,6 +1672,7 @@ export default function MRPPlannerTab() {
   const [warehouseStock, setWarehouseStock] = useState<{ item_code: string; location_id: string; quantity_on_hand: number }[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState<string>("all");
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [receiptType, setReceiptType] = useState("");
 const [receiptDate, setReceiptDate] = useState("");
@@ -1518,6 +1950,8 @@ const syncAllocatedFromActiveJobs = async () => {
         unit_cost: Number(r.unit_cost ?? r.unitCost ?? 0),
         uom: r.uom ?? r.unitOfMeasure ?? r.unit_of_measure ?? "Nos", // ✅ ADD THIS
         barcode: r.barcode ?? "",
+        sku: r.sku ?? "",
+        item_mode: r.itemMode ?? r.item_mode ?? null,
       }));
       setItems(mapped);
     } catch (error) {
@@ -1529,6 +1963,19 @@ const syncAllocatedFromActiveJobs = async () => {
 
   useEffect(() => {
     fetchData();
+  }, []);
+
+  useEffect(() => {
+    axios
+      .get("/api/batches")
+      .then((res) => {
+        const map: Record<string, boolean> = {};
+        (res.data?.unbatched ?? []).forEach((u: any) => {
+          map[u.item_code] = !!u.has_batches;
+        });
+        setHasBatchesMap(map);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -1658,6 +2105,8 @@ const openEdit = async (row: ComputedRow) => {
     location: row.location,
     location_id: row.location_id ? String(row.location_id) : null,
     uom: (row as any).uom ?? "Nos",
+    sku: (row as any).sku ?? "",
+    item_mode: (row as any).item_mode ?? null,
   });
 
   try {
@@ -1823,6 +2272,18 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     setEditOpen(true);
   };
 
+  // Redirected here from BOM's "New Product" button (see BOM.tsx) — opens
+  // the same Add Item dialog a direct "+ Add Item" click would, once the
+  // item list has loaded (openAdd()'s auto-generated code/barcode need it).
+  // The param is cleared right after so a refresh or back-navigation
+  // doesn't reopen the dialog.
+  useEffect(() => {
+    if (!loading && searchParams.get("openAdd") === "true") {
+      openAdd();
+      setSearchParams({}, { replace: true });
+    }
+  }, [loading]);
+
  const saveEdit = async () => {
   if (saving) return; // ✅ prevent double click
   setSaving(true);    // ✅ lock
@@ -1855,6 +2316,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     location: editing.location?.trim() || "Default",
     location_id: editing.location_id,
     barcode: editing.barcode?.trim() || null,
+    // Blank (Auto Generate) is intentional — InventoryStockController::store()
+    // assigns a unique one server-side when this comes through empty.
+    sku: editing.sku?.trim() || null,
 
     uom: stockUom || editing.uom || "Nos",
     qty_to_add: Number(addQty ?? 0),
@@ -1870,6 +2334,9 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
     reorder_point: Number(editing.reorder_point ?? 0),
     lead_time_days: Number(editing.lead_time_days ?? 0),
     unit_cost: Number(editing.unit_cost ?? 0),
+
+    // Tracking (item master level — see AddItemDialog's "Tracking" section)
+    item_mode: editing.item_mode ?? null,
   };
 
   try {
@@ -2372,6 +2839,8 @@ const ensureBomAndUpdate = async (itemCode: string, itemName: string, uom: strin
         setEditing={setEditing}
         items={items}
         locations={locations}
+        hasBatchesMap={hasBatchesMap}
+        onItemsChanged={fetchData}
         onSave={saveEdit}
         receiptType={receiptType}
   setReceiptType={setReceiptType}

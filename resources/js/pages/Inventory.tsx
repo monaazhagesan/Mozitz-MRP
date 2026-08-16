@@ -50,7 +50,6 @@ import StocktakesTab from "@/components/inventory/StocktakesTab";
 import StockAdjustmentsTab from "@/components/inventory/StockAdjustmentsTab";
 import MRPPlannerTab from "@/components/inventory/MRPPlannerTab";
 import BatchesTab from "@/components/inventory/BatchesTab";
-import SerialNumbersTab from "@/components/inventory/SerialNumbersTab";
 
 
 interface Item {
@@ -84,8 +83,6 @@ interface Item {
   variantName?: string;
   variantAttributes?: string;
   trackingType?: string; // "none", "batch", "serial"
-  serialNumberFormat?: string;
-  autoGenerateSerial?: boolean;
   categories?: string;
   usabilityMake?: boolean;
   usabilityBuy?: boolean;
@@ -294,8 +291,6 @@ const [insights, setInsights] = useState<any[]>([]);
   const [variantAttributes, setVariantAttributes] = useState("");
   const [defaultSupplier, setDefaultSupplier] = useState("");
   const [trackingType, setTrackingType] = useState<string>("none");
-  const [serialNumberFormat, setSerialNumberFormat] = useState("MO1-0001");
-  const [autoGenerateSerial, setAutoGenerateSerial] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
   const [availableCategories, setAvailableCategories] = useState<{ id: string; name: string }[]>([]);
   const [usabilityMake, setUsabilityMake] = useState(true);
@@ -347,8 +342,6 @@ const [insights, setInsights] = useState<any[]>([]);
     setEditingItemId(null);
     setDefaultSupplier("");
     setTrackingType("none");
-    setSerialNumberFormat("MO1-0001");
-    setAutoGenerateSerial(false);
     setCategories([]);
     setUsabilityMake(false);
     setUsabilityBuy(false);
@@ -454,8 +447,6 @@ const handleCreateItem = async () => {
   safety_stock: 0,
   grn_required: !!grnRequired,
   location_tracking: !!locationTracking,
-  auto_generate_serial: !!autoGenerateSerial,
-  serial_number_format: serialNumberFormat || null,
   hsn_code: hsnCode || null,
   tax_rate: taxRate ? parseFloat(taxRate) : 0,
   last_transaction_date: null,
@@ -1515,9 +1506,6 @@ const handleBulkDeallocate = async () => {
             <TabsTrigger value="batches" className="data-[state=active]:bg-background">
               Batches
             </TabsTrigger>
-            <TabsTrigger value="serial-numbers" className="data-[state=active]:bg-background">
-              Serial numbers
-            </TabsTrigger>
             <TabsTrigger value="stock-adjustments" className="data-[state=active]:bg-background">
               Stock adjustments
             </TabsTrigger>
@@ -1535,11 +1523,7 @@ const handleBulkDeallocate = async () => {
 
           {/* Batches Tab */}
           <TabsContent value="batches" className="mt-4">
-            <BatchesTab />
-          </TabsContent>
-
-          <TabsContent value="serial-numbers" className="mt-4">
-            <SerialNumbersTab />
+            <BatchesTab onGoToInventory={() => setActiveTab("inventory")} />
           </TabsContent>
 
           <TabsContent value="stock-adjustments" className="mt-4">

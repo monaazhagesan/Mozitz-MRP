@@ -16,7 +16,6 @@ import {
   CheckSquare,
   Wallet,
   MapPin,
-  Upload,
   Calculator,
   Building2,
   HelpCircle,
@@ -126,8 +125,6 @@ const Layout = ({ children }: LayoutProps) => {
         { name: "Stock", href: "/inventory", icon: Package },
         { name: "Warehouse", href: "/inventory-location", icon: MapPin },
         { name: "Stock Transfer", href: "/stock-transfer", icon: GitBranch },
-        { name: "Approvals", href: "/approvals/inventory-approvals", icon: CheckSquare },
-        { name: "Import from Tally", href: "/import-tally", icon: Upload },
       ],
     },
     {

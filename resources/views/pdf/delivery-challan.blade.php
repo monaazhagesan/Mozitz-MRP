@@ -322,10 +322,11 @@
         <table class="items-table">
             <thead>
                 <tr>
-                    <th style="width:40%;">Description</th>
-                    <th style="width:20%;">Item Code</th>
-                    <th class="num" style="width:20%;">Ordered Qty</th>
-                    <th class="num" style="width:20%;">Delivered Qty</th>
+                    <th style="width:32%;">Description</th>
+                    <th style="width:16%;">Item Code</th>
+                    <th style="width:16%;">Batch</th>
+                    <th class="num" style="width:18%;">Ordered Qty</th>
+                    <th class="num" style="width:18%;">Delivered Qty</th>
                 </tr>
             </thead>
             <tbody>
@@ -333,12 +334,13 @@
                 <tr>
                     <td>{{ $item['item_name'] ?? '-' }}</td>
                     <td>{{ $item['item_code'] ?? '-' }}</td>
+                    <td>{{ $item['batch_number'] ?? '-' }}</td>
                     <td class="num">{{ number_format($item['ordered_quantity'] ?? 0, 0) }} {{ $item['uom'] ?? '' }}</td>
                     <td class="num">{{ number_format($item['packed_quantity'] ?? 0, 0) }} {{ $item['uom'] ?? '' }}</td>
                 </tr>
                 @empty
                 <tr>
-                    <td colspan="4" style="text-align:center; color:#9aa0a6; padding:24px;">No items</td>
+                    <td colspan="5" style="text-align:center; color:#9aa0a6; padding:24px;">No items</td>
                 </tr>
                 @endforelse
             </tbody>

@@ -57,6 +57,15 @@ interface EligiblePackage {
   customer_name: string;
   package_slip: string;
   status: string;
+  items: DeliveryChallanItem[];
+}
+
+// item_code -> its available batches, nearest expiry first (FEFO order) —
+// mirrors JobMaterialIssueTab.tsx's batch picker exactly.
+interface AvailableBatch {
+  batch_number: string;
+  quantity: number;
+  expiration_date: string | null;
 }
 
 const DeliveryChallanTab = () => {
@@ -67,6 +76,8 @@ const DeliveryChallanTab = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [eligiblePackages, setEligiblePackages] = useState<EligiblePackage[]>([]);
   const [selectedPackageId, setSelectedPackageId] = useState<string>("");
+  const [batchesByItem, setBatchesByItem] = useState<Map<string, AvailableBatch[]>>(new Map());
+  const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
   const [generating, setGenerating] = useState(false);
   const [creatingInvoiceFor, setCreatingInvoiceFor] = useState<number | null>(null);
 
@@ -101,7 +112,36 @@ const DeliveryChallanTab = () => {
       );
       setEligiblePackages(packages);
       setSelectedPackageId("");
+      setBatchSelections({});
       setCreateOpen(true);
+
+      // Batch availability for FEFO display/override — items without batch
+      // tracking simply won't appear in this map, and their row shows no
+      // batch picker at all.
+      try {
+        const batchRes = await axios.get("/api/batches");
+        const grouped = new Map<string, AvailableBatch[]>();
+        (batchRes.data?.batches || []).forEach((b: any) => {
+          const key = String(b.item_code || "").toUpperCase();
+          const list = grouped.get(key) || [];
+          list.push({
+            batch_number: b.batch_number,
+            quantity: Number(b.quantity),
+            expiration_date: b.expiration_date,
+          });
+          grouped.set(key, list);
+        });
+        // Nearest expiry first, no-expiry batches last — mirrors
+        // BatchStockService::consume's FEFO ordering server-side.
+        grouped.forEach((list) => list.sort((a, b) => {
+          if (!a.expiration_date) return 1;
+          if (!b.expiration_date) return -1;
+          return a.expiration_date.localeCompare(b.expiration_date);
+        }));
+        setBatchesByItem(grouped);
+      } catch {
+        setBatchesByItem(new Map());
+      }
     } catch (err) {
       toast({
         title: "Error",
@@ -111,11 +151,24 @@ const DeliveryChallanTab = () => {
     }
   };
 
+  const selectedPackage = eligiblePackages.find((pkg) => String(pkg.id) === selectedPackageId);
+
+  const updateBatchSelection = (itemCode: string, value: string) => {
+    setBatchSelections((prev) => ({ ...prev, [itemCode]: value === "auto" ? "" : value }));
+  };
+
   const handleGenerate = async () => {
     if (!selectedPackageId) return;
     setGenerating(true);
     try {
-      await axios.post("/api/delivery-challans", { order_package_id: selectedPackageId });
+      // Omit keys left on "Auto" — absence means FEFO server-side.
+      const batch_selections = Object.fromEntries(
+        Object.entries(batchSelections).filter(([, v]) => v)
+      );
+      await axios.post("/api/delivery-challans", {
+        order_package_id: selectedPackageId,
+        batch_selections,
+      });
       toast({ title: "Delivery Challan generated" });
       setCreateOpen(false);
       await fetchChallans();
@@ -270,7 +323,13 @@ const DeliveryChallanTab = () => {
               Pick a shipped package to generate its Delivery Challan. This will deduct the
               delivered quantities from inventory stock.
             </p>
-            <Select value={selectedPackageId} onValueChange={setSelectedPackageId}>
+            <Select
+              value={selectedPackageId}
+              onValueChange={(v) => {
+                setSelectedPackageId(v);
+                setBatchSelections({});
+              }}
+            >
               <SelectTrigger>
                 <SelectValue placeholder="Select a shipped package" />
               </SelectTrigger>
@@ -288,6 +347,56 @@ const DeliveryChallanTab = () => {
                 )}
               </SelectContent>
             </Select>
+
+            {selectedPackage && selectedPackage.items?.length > 0 && (
+              <div className="border rounded-md">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-xs">Item</TableHead>
+                      <TableHead className="text-xs text-right">Qty</TableHead>
+                      <TableHead className="text-xs">Batch</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {selectedPackage.items.map((item, idx) => {
+                      const itemCode = item.item_code || "";
+                      const available = batchesByItem.get(itemCode.toUpperCase());
+                      return (
+                        <TableRow key={itemCode || idx}>
+                          <TableCell className="text-xs">{item.item_name || itemCode}</TableCell>
+                          <TableCell className="text-xs text-right">
+                            {item.packed_quantity} {item.uom || ""}
+                          </TableCell>
+                          <TableCell>
+                            {!available || available.length === 0 ? (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            ) : (
+                              <Select
+                                value={batchSelections[itemCode] || "auto"}
+                                onValueChange={(v) => updateBatchSelection(itemCode, v)}
+                              >
+                                <SelectTrigger className="h-8 w-40 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="auto">Auto (FEFO)</SelectItem>
+                                  {available.map((b) => (
+                                    <SelectItem key={b.batch_number} value={b.batch_number}>
+                                      {b.batch_number} ({b.quantity})
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>

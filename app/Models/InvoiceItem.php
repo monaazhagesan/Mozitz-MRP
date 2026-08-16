@@ -16,6 +16,7 @@ class InvoiceItem extends Model
         'item',           // item name/description
         'hsn',
         'material',
+        'batch_number',
         'description',
         'quantity',
         'rate',

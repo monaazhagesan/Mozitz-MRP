@@ -297,6 +297,26 @@ class JobController extends Controller
      */
     public function store(Request $request)
     {
+        // Defense in depth: the "Auto-generate batch number" checkbox in the
+        // Create Job dialog is only unlockable client-side when both the
+        // org's job_batch_number_manual_entry_enabled setting and the
+        // user's production.enter_manual_batch_number permission allow it —
+        // re-checked here since a direct API call could otherwise bypass it.
+        if (!empty($request->lots)) {
+            $hasManualBatchNumber = collect($request->lots)->contains(fn ($lot) => !empty($lot['lot_number'] ?? null));
+
+            if ($hasManualBatchNumber) {
+                $user = auth()->user();
+                $orgAllowsManualBatch = (bool) ($user?->organization?->job_batch_number_manual_entry_enabled);
+
+                if (!$orgAllowsManualBatch || !$user?->hasPermission('production.enter_manual_batch_number')) {
+                    return response()->json([
+                        'message' => 'You do not have permission to set a manual batch number for this job.',
+                    ], 403);
+                }
+            }
+        }
+
         DB::beginTransaction();
 
         try {
@@ -911,10 +931,19 @@ public function updateMoves(Request $request)
             // One batch per job run (not per move transaction) — a second
             // partial completion later today for the same job upserts into
             // the same batch rather than fragmenting into a new one.
+            //
+            // The batch NUMBER itself is decided here, at Production
+            // Receipt — never at job creation. If a manual number was
+            // entered on the job (only possible when both the org setting
+            // and the user's permission allowed it — see JobController::store),
+            // it's used as-is; otherwise the same auto scheme as before.
+            $jobLot = $job->lots()->whereNotNull('lot_number')->where('lot_number', '!=', '')->first();
+            $batchNumber = $jobLot->lot_number ?? ("{$job->job_number}-" . now()->format('Ymd'));
+
             BatchStockService::receive(
                 $job->assembly,
                 $finishedGoodsDelta,
-                "JOB-{$job->job_number}-" . now()->format('Ymd'),
+                $batchNumber,
                 null,
                 null,
                 'Job',

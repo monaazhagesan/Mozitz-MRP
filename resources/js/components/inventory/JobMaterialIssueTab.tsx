@@ -255,14 +255,15 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
         const batchRes = await axios.get("/api/batches");
         const grouped = new Map<string, AvailableBatch[]>();
         (batchRes.data?.batches || []).forEach((b: any) => {
-          const list = grouped.get(b.item_code) || [];
+          const key = String(b.item_code || "").toUpperCase();
+          const list = grouped.get(key) || [];
           list.push({
             batch_number: b.batch_number,
             quantity: Number(b.quantity),
             expiration_date: b.expiration_date,
             location_id: b.location_id,
           });
-          grouped.set(b.item_code, list);
+          grouped.set(key, list);
         });
         // Nearest expiry first, no-expiry batches last — mirrors
         // BatchStockService::consume's FEFO ordering server-side.
@@ -583,7 +584,7 @@ export default function JobMaterialIssueTab({ isActive, prefillJobNumber }: JobM
                               <TableCell className="text-right">{row.isSubAssembly ? "—" : row.remainingToIssue}</TableCell>
                               <TableCell>
                                 {(() => {
-                                  const available = batchesByItem.get(row.itemCode);
+                                  const available = batchesByItem.get(String(row.itemCode || "").toUpperCase());
                                   if (row.isSubAssembly || !available || available.length === 0) {
                                     return <span className="text-xs text-muted-foreground">—</span>;
                                   }

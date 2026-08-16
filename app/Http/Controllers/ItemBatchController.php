@@ -45,7 +45,12 @@ class ItemBatchController extends Controller
             ];
         });
 
+        // Only items with batch tracking actually enabled belong in this
+        // list at all — an item that was never opted into batch tracking
+        // has no "unbatched remainder" concept and shouldn't appear here
+        // regardless of the "Show empty batches" toggle.
         $unbatchedRows = $items
+            ->filter(fn (InventoryStock $item) => $item->item_mode === 'batch')
             ->map(function (InventoryStock $item) use ($batchesByItem) {
                 $itemBatches = $batchesByItem->get($item->item_code, collect());
                 $batchedQty = (float) $itemBatches->sum('quantity');
@@ -62,7 +67,11 @@ class ItemBatchController extends Controller
                     'uom' => $item->uom,
                     'quantity' => max(0, $remainder),
                     'has_batches' => $hasBatches,
-                    'show_by_default' => !$hasBatches || $remainder > 0.0001,
+                    // Default view: only items that already have batch
+                    // records (with something still untagged) show their
+                    // remainder row. An item that's never been batched at
+                    // all only appears once "Show empty batches" is on.
+                    'show_by_default' => $hasBatches && $remainder > 0.0001,
                     'is_synthetic' => true,
                 ];
             })

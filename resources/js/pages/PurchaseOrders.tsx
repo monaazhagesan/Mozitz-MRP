@@ -1297,7 +1297,6 @@ const handleDeletePersistedDocument = async (documentId: string) => {
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="Purchase Order">Purchase Order</SelectItem>
-                      <SelectItem value="Request for Quotation (RFQ)">Request for Quotation (RFQ)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

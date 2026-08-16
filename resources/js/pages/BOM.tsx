@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import Layout from "@/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -120,6 +121,7 @@ const statusBadge = (status: string) => {
 
 export default function BOM() {
   const { toast } = useToast();
+  const navigate = useNavigate();
   const [headers, setHeaders] = useState<BomHeader[]>([]);
   const [allComponents, setAllComponents] = useState<BomComponentRow[]>([]);
   const [stock, setStock] = useState<StockMap>({});
@@ -170,20 +172,10 @@ export default function BOM() {
   const [newBomTab, setNewBomTab] = useState<"header" | "materials" | "operations">("header");
   const [revisingFromId, setRevisingFromId] = useState<string | null>(null);
   const [revisionBaseline, setRevisionBaseline] = useState<{ materials: string; operations: string } | null>(null);
-  // "existing" = pick an already-created Product from Inventory (the only
-  // option this dialog originally supported). "new" = create the Product
-  // item itself as part of building its BOM, so a brand-new product doesn't
-  // require a separate trip to Inventory first.
-  const [productMode, setProductMode] = useState<"existing" | "new">("existing");
-
-  const generateProductCode = () => {
-    const numbers = inventoryItems
-      .filter((i) => i.item_code?.startsWith("PRD"))
-      .map((i) => Number(i.item_code.split("-")[1]))
-      .filter((n) => !isNaN(n));
-    const next = (numbers.length ? Math.max(...numbers) : 0) + 1;
-    return `PRD-${String(next).padStart(4, "0")}`;
-  };
+  // Building a BOM always starts from an already-created Product/Component —
+  // creating that item is now Inventory → Add Item's job exclusively (see
+  // the "New Product" button in the Header tab below), so there's no
+  // in-dialog item-creation mode here anymore.
 
   const [materialRows, setMaterialRows] = useState<NewMaterialRow[]>([]);
   const [operationRows, setOperationRows] = useState<NewOperationRow[]>([]);
@@ -862,7 +854,6 @@ export default function BOM() {
     setNewBomTab("header");
     setRevisingFromId(null);
     setRevisionBaseline(null);
-    setProductMode("existing");
   };
 
   // Order-independent, field-only snapshot so reordering rows doesn't count
@@ -895,13 +886,8 @@ export default function BOM() {
   };
 
   const saveBOM = async () => {
-    if (productMode === "existing" && !bomForm.code) {
+    if (!bomForm.code) {
       toast({ title: "Select a Product Code", variant: "destructive" });
-      setNewBomTab("header");
-      return;
-    }
-    if (productMode === "new" && (!bomForm.code.trim() || !bomForm.name.trim())) {
-      toast({ title: "Enter a Product Code and Name", variant: "destructive" });
       setNewBomTab("header");
       return;
     }
@@ -938,21 +924,6 @@ export default function BOM() {
     }
 
     try {
-      // In "new product" mode the Product doesn't exist in Inventory yet —
-      // create it first, then build its BOM against the resulting item_code.
-      if (productMode === "new") {
-        await axios.post("/api/inventory-stock", {
-          item_code: bomForm.code.trim(),
-          item_name: bomForm.name.trim(),
-          item_type: "Product",
-          uom: bomForm.uom || "Nos",
-          location: "Default",
-          quantity_on_hand: 0,
-          allocated_quantity: 0,
-          available_quantity: 0,
-        });
-      }
-
       const headerRes = await axios.post("/api/bom-headers", {
         item_code: bomForm.code,
         item_name: bomForm.name,
@@ -1579,18 +1550,11 @@ export default function BOM() {
                   <Button
                     type="button"
                     size="sm"
-                    variant={productMode === "existing" ? "default" : "outline"}
-                    onClick={() => setProductMode("existing")}
-                  >
-                    Existing Product
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={productMode === "new" ? "default" : "outline"}
+                    variant="outline"
                     onClick={() => {
-                      setProductMode("new");
-                      setBomForm(prev => ({ ...prev, code: generateProductCode(), name: "", uom: prev.uom || "Nos" }));
+                      setBomModalOpen(false);
+                      resetNewBomDialog();
+                      navigate("/inventory?openAdd=true");
                     }}
                   >
                     New Product
@@ -1601,41 +1565,33 @@ export default function BOM() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label className="text-xs">Product Code *</Label>
-                  {productMode === "existing" ? (
-                    <Select
-                      value={bomForm.code || ""}
-                      disabled={!!revisingFromId}
-                      onValueChange={(value) => {
-                        const item = inventoryItems.find(i => i.item_code === value);
-                        setBomForm(prev => ({
-                          ...prev,
-                          code: value,
-                          name: item?.item_name || "",
-                          uom: item?.uom || prev.uom,
-                          type: item?.item_type || prev.type,
-                        }));
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select product code" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {inventoryItems
-                          .filter(item => item.item_code?.startsWith("PRD"))
-                          .map((item) => (
-                            <SelectItem key={item.item_code} value={item.item_code}>
-                              {item.item_code}
-                            </SelectItem>
-                          ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Input
-                      value={bomForm.code}
-                      onChange={(e) => setBomForm({ ...bomForm, code: e.target.value })}
-                      placeholder="e.g. PRD-0008"
-                    />
-                  )}
+                  <Select
+                    value={bomForm.code || ""}
+                    disabled={!!revisingFromId}
+                    onValueChange={(value) => {
+                      const item = inventoryItems.find(i => i.item_code === value);
+                      setBomForm(prev => ({
+                        ...prev,
+                        code: value,
+                        name: item?.item_name || "",
+                        uom: item?.uom || prev.uom,
+                        type: item?.item_type || prev.type,
+                      }));
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select product code" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {inventoryItems
+                        .filter(item => item.item_code?.startsWith("PRD"))
+                        .map((item) => (
+                          <SelectItem key={item.item_code} value={item.item_code}>
+                            {item.item_code}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
                   <Label className="text-xs">Status</Label>
@@ -1645,28 +1601,16 @@ export default function BOM() {
                   </div>
                 </div>
                 <div>
-                  <Label className="text-xs">Product Name{productMode === "new" ? " *" : ""}</Label>
-                  {productMode === "new" ? (
-                    <Input
-                      value={bomForm.name}
-                      onChange={(e) => setBomForm({ ...bomForm, name: e.target.value })}
-                      placeholder="e.g. Gearbox Assembly"
-                    />
-                  ) : (
-                    <div className="h-10 flex items-center px-3 rounded-md border bg-muted text-sm">
-                      {bomForm.name || <span className="text-muted-foreground">— select a product code —</span>}
-                    </div>
-                  )}
+                  <Label className="text-xs">Product Name</Label>
+                  <div className="h-10 flex items-center px-3 rounded-md border bg-muted text-sm">
+                    {bomForm.name || <span className="text-muted-foreground">— select a product code —</span>}
+                  </div>
                 </div>
                 <div>
                   <Label className="text-xs">UoM</Label>
-                  {productMode === "new" ? (
-                    <Input value={bomForm.uom} onChange={(e) => setBomForm({ ...bomForm, uom: e.target.value })} placeholder="Nos" />
-                  ) : (
-                    <div className="h-10 flex items-center px-3 rounded-md border bg-muted text-sm">
-                      {bomForm.uom || <span className="text-muted-foreground">—</span>}
-                    </div>
-                  )}
+                  <div className="h-10 flex items-center px-3 rounded-md border bg-muted text-sm">
+                    {bomForm.uom || <span className="text-muted-foreground">—</span>}
+                  </div>
                 </div>
                 <div>
                   <Label className="text-xs">Revision</Label>

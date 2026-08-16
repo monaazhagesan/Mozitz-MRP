@@ -29,10 +29,12 @@ class Stocktake extends Model
         'variance_value',
         'notes',
         'items',
+        'completed_at',
     ];
 
     protected $casts = [
         'items' => 'array',
+        'completed_at' => 'datetime',
     ];
 
     protected static function boot()

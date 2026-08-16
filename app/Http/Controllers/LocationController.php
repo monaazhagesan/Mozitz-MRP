@@ -38,7 +38,7 @@ class LocationController extends Controller
     {
         $data = $request->validate([
             'id' => 'nullable|string',
-            'location_name' => 'nullable|string',
+            'location_name' => ['nullable', 'string', $this->uniqueLocationNameRule()],
             'legal_name' => 'nullable|string',
             'address' => 'nullable|string',
             'sell_enabled' => 'nullable|boolean',
@@ -58,7 +58,7 @@ class LocationController extends Controller
         $location = Location::findOrFail($id);
 
         $data = $request->validate([
-            'location_name' => 'sometimes|nullable|string',
+            'location_name' => ['sometimes', 'nullable', 'string', $this->uniqueLocationNameRule($id)],
             'legal_name' => 'sometimes|nullable|string',
             'address' => 'sometimes|nullable|string',
             'sell_enabled' => 'sometimes|boolean',
@@ -69,6 +69,29 @@ class LocationController extends Controller
         $location->update($data);
 
         return response()->json($location);
+    }
+
+    // Location names double as the lookup key for BOM/Item Master imports
+    // (Location::pluck('id', 'location_name'), matched case-insensitively) —
+    // a duplicate makes that lookup ambiguous, so it's blocked here rather
+    // than only being a cosmetic issue in the Warehouse settings table.
+    private function uniqueLocationNameRule(?string $excludeId = null)
+    {
+        return function (string $attribute, $value, \Closure $fail) use ($excludeId) {
+            $name = trim((string) $value);
+            if ($name === '') {
+                return;
+            }
+
+            $query = Location::whereRaw('LOWER(location_name) = ?', [strtolower($name)]);
+            if ($excludeId) {
+                $query->where('id', '!=', $excludeId);
+            }
+
+            if ($query->exists()) {
+                $fail("A location named \"{$name}\" already exists.");
+            }
+        };
     }
 
     public function destroy($id)

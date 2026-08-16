@@ -148,7 +148,8 @@ class StockTransferController extends Controller
             if ($item['quantity'] > $available + 0.0001) {
                 $sourceLabel = $request->from_location_id ? 'the selected source location' : 'Unallocated stock';
                 return response()->json([
-                    'message' => "Cannot transfer {$item['quantity']} of {$item['item_code']} — only {$available} is available in {$sourceLabel}.",
+                    'message' => "This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding. "
+                        . "(Cannot transfer {$item['quantity']} of {$item['item_code']} — only {$available} is available in {$sourceLabel}.)",
                 ], 422);
             }
         }

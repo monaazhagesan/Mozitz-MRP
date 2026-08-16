@@ -112,7 +112,15 @@ const HistoryRow = ({ t }: { t: BatchTransaction }) => {
   );
 };
 
-const BatchesTab = () => {
+// Batch tracking is turned on/off per item from the item's own Edit page
+// (Inventory tab) — see AddItemDialog's "Tracking" section in
+// MRPPlannerTab.tsx. This tab only ever offers a way *there*, not a
+// standalone enable flow of its own, so there's one place that owns it.
+type BatchesTabProps = {
+  onGoToInventory?: () => void;
+};
+
+const BatchesTab = ({ onGoToInventory }: BatchesTabProps) => {
   const { toast } = useToast();
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [unbatched, setUnbatched] = useState<UnbatchedRow[]>([]);
@@ -120,10 +128,6 @@ const BatchesTab = () => {
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [trackingEnabled, setTrackingEnabled] = useState(true);
-
-  const [enablePickerOpen, setEnablePickerOpen] = useState(false);
-  const [enablePickItemCode, setEnablePickItemCode] = useState("");
-  const [enabling, setEnabling] = useState(false);
 
   const [typeFilter, setTypeFilter] = useState<"all" | "Product" | "Material">("all");
   const [showEmpty, setShowEmpty] = useState(false);
@@ -345,33 +349,6 @@ const BatchesTab = () => {
     setHistoryRows([]);
   };
 
-  // Candidates for "Choose an item for batch tracking" — anything not
-  // already explicitly enabled.
-  const trackingCandidates = useMemo(
-    () => unbatched.filter(u => u.item_mode !== "batch" && u.item_mode !== "variant"),
-    [unbatched]
-  );
-
-  const confirmEnableTracking = async () => {
-    const target = trackingCandidates.find(i => i.item_code === enablePickItemCode);
-    if (!target) {
-      toast({ title: "Select an item", variant: "destructive" });
-      return;
-    }
-    setEnabling(true);
-    try {
-      await axios.patch(`/api/inventory-stock/${target.id}/enable-batch-tracking`);
-      toast({ title: `Batch tracking enabled for ${target.item_code}` });
-      setEnablePickerOpen(false);
-      setEnablePickItemCode("");
-      await loadBatches();
-    } catch (error: any) {
-      toast({ title: "Failed to enable batch tracking", description: error.response?.data?.message || error.message, variant: "destructive" });
-    } finally {
-      setEnabling(false);
-    }
-  };
-
   const mergedRows: Row[] = useMemo(() => {
     // "Show empty batches" — a batch fully consumed down to 0 still exists
     // as a row (for history/traceability, see BatchStockService), but is
@@ -485,35 +462,6 @@ const BatchesTab = () => {
 
   const totalRowCount = filteredRows.length;
 
-  const enableTrackingDialog = (
-    <Dialog open={enablePickerOpen} onOpenChange={(o) => { setEnablePickerOpen(o); if (!o) setEnablePickItemCode(""); }}>
-      <DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>Choose an item for batch tracking</DialogTitle></DialogHeader>
-        <div>
-          <Label className="text-xs">Item</Label>
-          <Select value={enablePickItemCode} onValueChange={setEnablePickItemCode}>
-            <SelectTrigger><SelectValue placeholder="Select item…" /></SelectTrigger>
-            <SelectContent>
-              {trackingCandidates.length === 0 ? (
-                <SelectItem value="none" disabled>All items already have batch tracking enabled</SelectItem>
-              ) : (
-                trackingCandidates.map(i => (
-                  <SelectItem key={i.item_code} value={i.item_code}>
-                    {i.item_code} — {i.item_name} ({i.item_type})
-                  </SelectItem>
-                ))
-              )}
-            </SelectContent>
-          </Select>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setEnablePickerOpen(false)} disabled={enabling}>Cancel</Button>
-          <Button onClick={confirmEnableTracking} disabled={enabling}>{enabling ? "Enabling…" : "Enable Batch Tracking"}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-
   if (loading) {
     return <div className="p-6 text-center text-sm text-muted-foreground">Loading…</div>;
   }
@@ -554,7 +502,7 @@ const BatchesTab = () => {
               <h3 className="text-sm font-semibold mb-3">How batch tracking works:</h3>
               <div className="space-y-3">
                 {[
-                  "Enable batch tracking for a product or material — no existing stock is required to turn it on",
+                  "Turn on batch tracking from a product or material's Edit page — no existing stock is required to turn it on",
                   "Receive it via GRN, or complete a job that produces it — a batch is created (or topped up) automatically with quantity, expiry, and location",
                   "Issue materials against a job — batches are consumed FEFO by default, or pick a specific batch yourself; either way it's recorded against that exact batch",
                   "Use New Batch only to tag stock that already existed before tracking was turned on — everything after that point is automatic",
@@ -597,13 +545,14 @@ const BatchesTab = () => {
               ))}
             </div>
 
-            <Button className="mt-6" onClick={() => setEnablePickerOpen(true)}>
-              Choose an item for batch tracking
+            <Button className="mt-6" onClick={() => onGoToInventory?.()}>
+              Go to Inventory items <ArrowRight className="h-4 w-4 ml-1.5" />
             </Button>
+            <p className="text-xs text-muted-foreground mt-2">
+              Turn it on from an item's Edit page — look for the "Batch tracking" switch under Tracking.
+            </p>
           </div>
         </div>
-
-        {enableTrackingDialog}
       </div>
     );
   }
@@ -666,8 +615,8 @@ const BatchesTab = () => {
                 <FileText className="h-3.5 w-3.5 mr-1.5" /> PDF
               </Button>
             </div>
-            <Button variant="outline" onClick={() => setEnablePickerOpen(true)}>
-              <PackageSearch className="h-4 w-4 mr-1.5" /> Enable Tracking
+            <Button variant="outline" onClick={() => onGoToInventory?.()}>
+              <PackageSearch className="h-4 w-4 mr-1.5" /> Go to Inventory
             </Button>
             <Button onClick={openDialog} className="shadow-sm">
               <Plus className="h-4 w-4 mr-1.5" /> New Batch
@@ -911,8 +860,12 @@ const BatchesTab = () => {
               {availableForPick.length === 0 && (
                 <p className="text-xs text-muted-foreground">
                   No items with batch tracking enabled have unbatched stock.{" "}
-                  <button type="button" className="text-primary underline" onClick={() => { setDialogOpen(false); setEnablePickerOpen(true); }}>
-                    Enable tracking for an item
+                  <button
+                    type="button"
+                    className="text-primary underline"
+                    onClick={() => { setDialogOpen(false); onGoToInventory?.(); }}
+                  >
+                    Enable it from an item's Edit page
                   </button>
                 </p>
               )}
@@ -1036,8 +989,6 @@ const BatchesTab = () => {
           )}
         </SheetContent>
       </Sheet>
-
-      {enableTrackingDialog}
     </div>
   );
 };

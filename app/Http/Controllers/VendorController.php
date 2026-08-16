@@ -307,37 +307,234 @@ public function destroy($id)
 
 
 
-    public function import(Request $request)
-{
-    $request->validate([
-        'file' => 'required|mimes:csv,txt'
-    ]);
-
-    $file = $request->file('file');
-    $handle = fopen($file, 'r');
-
-    fgetcsv($handle); // skip header row
-
-    while (($row = fgetcsv($handle)) !== false) {
-        Vendor::create([
-            'user_id' => Auth::id(),
-            'vendor_id' => $row[0],
-            'company' => $row[1],
-            'contact_person' => $row[2],
-            'email' => $row[3],
-            'phone' => $row[4],
-            'total_orders' => $row[5],
-            'rating' => $row[6],
-            'status' => $row[7],
-            'vendor_name' => $row[8],
-        ]);
+    // Column headers used by the sample template, export, and import, so
+    // all three always stay in lockstep — what you export/download is
+    // exactly what you can re-import (same pattern as Item Master).
+    private function importExportColumns(): array
+    {
+        return [
+            'Vendor ID', 'Vendor Name', 'Company', 'Contact Person', 'Email', 'Phone',
+            'Country', 'Currency', 'Rating', 'Status', 'Vendor Type', 'GST Number',
+            'Business Registration', 'Business Number', 'Billing Address',
+            'Shipping Address', 'Bank Name', 'Account Number', 'IFSC Code', 'Branch', 'Notes',
+        ];
     }
 
-    fclose($handle);
+    private function importColumnMap(): array
+    {
+        return [
+            'vendor id' => 'vendor_id',
+            'vendor name' => 'vendor_name',
+            'company' => 'company',
+            'contact person' => 'contact_person',
+            'email' => 'email',
+            'phone' => 'phone',
+            'country' => 'country',
+            'currency' => 'currency',
+            'rating' => 'rating',
+            'status' => 'status',
+            'vendor type' => 'vendor_type',
+            'gst number' => 'gst_number',
+            'business registration' => 'business_registration',
+            'business number' => 'business_number',
+            'billing address' => 'billing_address',
+            'shipping address' => 'shipping_address',
+            'bank name' => 'bank_name',
+            'account number' => 'account_number',
+            'ifsc code' => 'ifsc_code',
+            'branch' => 'branch',
+            'notes' => 'notes',
+        ];
+    }
 
-    return response()->json([
-        'message' => 'Vendors imported successfully'
-    ]);
-}
+    // Downloadable CSV showing the exact columns/format the importer expects.
+    public function sampleTemplate()
+    {
+        $columns = $this->importExportColumns();
+        $sampleRow = [
+            'VEN-0001', 'Acme Supplies', 'Acme Supplies Pvt Ltd', 'Ravi Kumar', 'ravi@acmesupplies.com',
+            '+91 9876543210', 'India', 'INR', 'Standard', 'Active', 'Manufacturer', '27ABCDE1234F1Z5',
+            '', '', '221B Industrial Area, Pune', '221B Industrial Area, Pune', 'HDFC Bank',
+            '', '', 'Pune Branch', '',
+        ];
+
+        return response()->streamDownload(function () use ($columns, $sampleRow) {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, $columns);
+            fputcsv($out, $sampleRow);
+            fclose($out);
+        }, 'vendor_sample_template.csv', ['Content-Type' => 'text/csv']);
+    }
+
+    // Export every vendor belonging to the current user to CSV.
+    public function export()
+    {
+        $columns = $this->importExportColumns();
+        $userId = Auth::id();
+
+        return response()->streamDownload(function () use ($columns, $userId) {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, $columns);
+
+            Vendor::where('user_id', $userId)
+                ->orderBy('vendor_name')
+                ->chunk(200, function ($chunk) use ($out) {
+                    foreach ($chunk as $v) {
+                        fputcsv($out, [
+                            $v->vendor_id, $v->vendor_name, $v->company, $v->contact_person, $v->email,
+                            $v->phone, $v->country, $v->currency, $v->rating, $v->status, $v->vendor_type,
+                            $v->gst_number, $v->business_registration, $v->business_number,
+                            $v->billing_address, $v->shipping_address, $v->bank_name, $v->account_number,
+                            $v->ifsc_code, $v->branch, $v->notes,
+                        ]);
+                    }
+                });
+
+            fclose($out);
+        }, 'vendors_export_' . now()->format('Y-m-d_His') . '.csv', ['Content-Type' => 'text/csv']);
+    }
+
+    // Bulk-create vendors from an uploaded CSV. Header-based column mapping
+    // (rather than the old fixed-position reading) so a reordered or
+    // partial column set still imports correctly. Duplicate vendor_id (or,
+    // failing that, vendor_name) rows are skipped, so re-running the same
+    // file is safe.
+    public function import(Request $request)
+    {
+        $request->validate([
+            'file' => 'required|file|mimes:csv,txt',
+        ]);
+
+        $userId = Auth::id();
+        $handle = fopen($request->file('file')->getRealPath(), 'r');
+
+        // Detect the delimiter from the header line — Excel in many locales
+        // (including India) exports CSV with semicolons instead of commas
+        // when the system's decimal separator is a comma. Left at a fixed
+        // comma, that makes fgetcsv read the whole header as one
+        // unrecognized column and fail every row with a misleading
+        // "required field missing" error that has nothing to do with the
+        // actual data.
+        $delimiter = $this->detectDelimiter($handle);
+
+        $headerRow = fgetcsv($handle, 0, $delimiter);
+
+        if ($headerRow === false) {
+            fclose($handle);
+            return response()->json(['message' => 'The CSV file is empty.'], 422);
+        }
+
+        $columnMap = $this->importColumnMap();
+        // Excel commonly prepends a UTF-8 BOM when saving a CSV, which
+        // otherwise silently breaks matching the first column's header
+        // and fails every row.
+        $header = array_map(fn ($h) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $h))), $headerRow);
+
+        // If literally none of the header cells matched a recognized
+        // column, the file doesn't match the expected format at all (wrong
+        // template, unsupported delimiter, stray encoding) — one clear
+        // message here beats a wall of per-row "required field" errors
+        // that all trace back to the same root cause.
+        if (empty(array_intersect($header, array_keys($columnMap)))) {
+            fclose($handle);
+            return response()->json([
+                'message' => 'None of the columns in this file were recognized. Please use the "Sample Format" download as your starting point — column headers must match it (e.g. "Vendor Name", "Email").',
+            ], 422);
+        }
+
+        $summary = [
+            'total' => 0,
+            'imported' => 0,
+            'skipped' => 0,
+            'failed' => 0,
+            'errors' => [],
+            'duplicates' => [],
+        ];
+
+        $rowNumber = 1;
+
+        while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
+            $rowNumber++;
+
+            if (count(array_filter($row, fn ($v) => trim((string) $v) !== '')) === 0) {
+                continue;
+            }
+
+            $summary['total']++;
+
+            $data = [];
+            foreach ($header as $index => $key) {
+                if (isset($columnMap[$key])) {
+                    $data[$columnMap[$key]] = trim((string) ($row[$index] ?? ''));
+                }
+            }
+
+            $label = $data['vendor_name'] ?? ($data['company'] ?? "Row {$rowNumber}");
+
+            if (empty($data['vendor_name']) && empty($data['company'])) {
+                $summary['failed']++;
+                $summary['errors'][] = ['row' => $rowNumber, 'vendor_name' => $label, 'messages' => ['Vendor Name or Company is required']];
+                continue;
+            }
+
+            $existing = null;
+            if (!empty($data['vendor_id'])) {
+                $existing = Vendor::where('user_id', $userId)->where('vendor_id', $data['vendor_id'])->first();
+            }
+            if (!$existing && !empty($data['vendor_name'])) {
+                $existing = Vendor::where('user_id', $userId)
+                    ->whereRaw('LOWER(vendor_name) = ?', [strtolower($data['vendor_name'])])
+                    ->first();
+            }
+
+            if ($existing) {
+                $summary['skipped']++;
+                $summary['duplicates'][] = [
+                    'row' => $rowNumber,
+                    'vendor_name' => $label,
+                    'action' => 'skipped',
+                    'matched' => $existing->vendor_id
+                        ? "existing vendor ID {$existing->vendor_id}"
+                        : "existing vendor named \"{$existing->vendor_name}\"",
+                ];
+                continue;
+            }
+
+            try {
+                $data['user_id'] = $userId;
+                Vendor::create($data);
+                $summary['imported']++;
+            } catch (\Exception $e) {
+                $summary['failed']++;
+                $summary['errors'][] = ['row' => $rowNumber, 'vendor_name' => $label, 'messages' => [$e->getMessage()]];
+            }
+        }
+
+        fclose($handle);
+
+        return response()->json($summary);
+    }
+
+    // Sniffs the delimiter from the header line rather than assuming comma
+    // — Excel exports semicolon-delimited CSVs in many regional locales.
+    private function detectDelimiter($handle): string
+    {
+        $firstLine = fgets($handle);
+        rewind($handle);
+
+        if ($firstLine === false) {
+            return ',';
+        }
+
+        $candidates = [
+            ',' => substr_count($firstLine, ','),
+            ';' => substr_count($firstLine, ';'),
+            "\t" => substr_count($firstLine, "\t"),
+        ];
+        arsort($candidates);
+        $best = array_key_first($candidates);
+
+        return $candidates[$best] > 0 ? $best : ',';
+    }
 
 }

@@ -18,6 +18,7 @@ interface Transaction {
   total: number;
   status: string;
   type: string;
+  batchNumber: string;
 }
 
 const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
@@ -51,6 +52,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
           total: Math.abs(Number(tx.quantity) || 0) * (Number(tx.unit_cost) || 0),
           status: getStatusFromTransactionType(tx.transaction_type),
           type: mapTransactionType(tx.transaction_type, tx.reference_type),
+          batchNumber: tx.batch_number || "-",
         });
       });
     }
@@ -74,6 +76,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
               total: Number(item.total_amount) || (Number(item.received_quantity) * Number(item.unit_price)),
               status: mapGRNStatus(item.grn.qc_status),
               type: "Purchase Receipt",
+              batchNumber: item.batch_number || "-",
             });
           }
         }
@@ -100,6 +103,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
                   total: Number(item.totalAmount) || (Number(item.quantityOrdered) * Number(item.rate)),
                   status: mapOrderStatus(order.status, order.deliveryStatus),
                   type: "Sales Order",
+                  batchNumber: "-",
                 });
               }
             });
@@ -280,6 +284,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
             <TableRow className="bg-muted/50">
               <TableHead className="font-semibold text-foreground">DATE</TableHead>
               <TableHead className="font-semibold text-foreground">REFERENCE#</TableHead>
+              <TableHead className="font-semibold text-foreground">BATCH</TableHead>
               <TableHead className="font-semibold text-foreground">TRANSACTION NOTES</TableHead>
               <TableHead className="font-semibold text-foreground text-right">QUANTITY</TableHead>
               <TableHead className="font-semibold text-foreground text-right">PRICE</TableHead>
@@ -290,7 +295,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
           <TableBody>
             {filteredTransactions.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
                   No transactions found for this item
                 </TableCell>
               </TableRow>
@@ -305,6 +310,7 @@ const ItemTransactionsTab = ({ itemCode }: ItemTransactionsTabProps) => {
                     })}
                   </TableCell>
                   <TableCell className="font-medium text-primary">{tx.reference}</TableCell>
+                  <TableCell className="text-xs">{tx.batchNumber}</TableCell>
                   <TableCell>
                     <div>
                       <div className="font-medium">{tx.customerName}</div>

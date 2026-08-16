@@ -84,8 +84,26 @@ interface Vendor {
   tags: string;
 }
 
+interface ImportRowIssue {
+  row: number;
+  vendor_name: string;
+  messages?: string[];
+  action?: "skipped";
+  matched?: string;
+}
+
+interface ImportResult {
+  total: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  errors: ImportRowIssue[];
+  duplicates: ImportRowIssue[];
+}
+
 const Vendors = () => {
   const { toast } = useToast();
+  const [importResult, setImportResult] = useState<ImportResult | null>(null);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -709,43 +727,17 @@ const Vendors = () => {
       .map((w) => w[0]?.toUpperCase())
       .join("");
 
+  // Both of these now hit real backend endpoints (VendorController::export /
+  // sampleTemplate) instead of building a CSV client-side from whatever's
+  // currently loaded in memory — export always reflects the full, current
+  // server data, and the sample template is generated from the exact same
+  // column list the importer reads, so the two can never drift apart.
   const handleExport = () => {
-    const csvContent = [
-      ["Vendor ID", "Vendor", "Contact Person", "Email", "Phone", "Total Orders", "Rating", "Status", "Vendor name"],
-      ...vendorsData.map(v => [v.vendor_id, v.vendor_name, v.contact_person, v.email, v.phone, v.orders_count, v.rating, v.status, v.vendor_name])
-    ].map(row => row.join(",")).join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv" });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "vendors.csv";
-    a.click();
-    window.URL.revokeObjectURL(url);
-
-    toast({
-      title: "Success",
-      description: "Vendor data exported successfully",
-    });
+    window.location.href = "/api/vendors/export";
   };
 
-  // Columns here must match VendorController::import's positional reading
-  // of each CSV row exactly (vendor_id, company, contact_person, email,
-  // phone, total_orders, rating, status, vendor_name) — this is the only
-  // place in the UI that shows a user what format the importer expects.
   const handleDownloadSample = () => {
-    const csvContent = [
-      ["vendor_id", "company", "contact_person", "email", "phone", "total_orders", "rating", "status", "vendor_name"],
-      ["VEN-000001", "Acme Supplies Pvt Ltd", "Ravi Kumar", "ravi@acmesupplies.com", "+91 9876543210", "0", "Standard", "Active", "Acme Supplies"],
-    ].map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv" });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "vendors_import_sample.csv";
-    a.click();
-    window.URL.revokeObjectURL(url);
+    window.location.href = "/api/vendors/sample-template";
   };
 
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -756,17 +748,13 @@ const Vendors = () => {
     formData.append("file", file);
 
     try {
-      await axios.post("/api/vendors/import", formData, {
+      const { data } = await axios.post<ImportResult>("/api/vendors/import", formData, {
         headers: {
           "Content-Type": "multipart/form-data",
         },
       });
 
-      toast({
-        title: "Success",
-        description: "Vendor data imported successfully",
-      });
-
+      setImportResult(data);
       await fetchVendors();
     } catch (error: any) {
       toast({
@@ -774,6 +762,8 @@ const Vendors = () => {
         description: error.response?.data?.message || error.message,
         variant: "destructive",
       });
+    } finally {
+      event.target.value = "";
     }
   };
 
@@ -2002,6 +1992,62 @@ const Vendors = () => {
                 Delete
               </Button>
             </div>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!importResult} onOpenChange={(open) => !open && setImportResult(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Import complete</DialogTitle>
+            </DialogHeader>
+            {importResult && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-4 gap-2 text-center rounded-md border p-3">
+                  <div>
+                    <div className="text-lg font-semibold">{importResult.total}</div>
+                    <div className="text-xs text-muted-foreground">Total</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-green-700">{importResult.imported}</div>
+                    <div className="text-xs text-muted-foreground">Imported</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-destructive">{importResult.failed}</div>
+                    <div className="text-xs text-muted-foreground">Failed</div>
+                  </div>
+                  <div>
+                    <div className="text-lg font-semibold text-amber-600">{importResult.duplicates.length}</div>
+                    <div className="text-xs text-muted-foreground">Duplicates</div>
+                  </div>
+                </div>
+
+                {importResult.errors.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Failed rows — what's missing</div>
+                    <div className="max-h-40 overflow-y-auto space-y-1">
+                      {importResult.errors.map((e, idx) => (
+                        <div key={idx} className="text-xs rounded bg-destructive/10 text-destructive p-2">
+                          Row {e.row}{e.vendor_name ? ` (${e.vendor_name})` : ""}: {(e.messages ?? []).join("; ")}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {importResult.duplicates.length > 0 && (
+                  <div>
+                    <div className="text-sm font-medium mb-1">Skipped — already exist</div>
+                    <div className="max-h-32 overflow-y-auto space-y-1">
+                      {importResult.duplicates.map((d, idx) => (
+                        <div key={idx} className="text-xs rounded bg-amber-500/10 text-amber-700 p-2">
+                          Row {d.row} ({d.vendor_name}) — matches {d.matched}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </DialogContent>
         </Dialog>
       </div>

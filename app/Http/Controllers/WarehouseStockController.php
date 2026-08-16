@@ -93,7 +93,8 @@ class WarehouseStockController extends Controller
 
         if ($alreadyAllocated + $desiredQty > (float) $item->quantity_on_hand + 0.0001) {
             $remaining = max(0, (float) $item->quantity_on_hand - $alreadyAllocated);
-            return ['message' => "Cannot allocate {$desiredQty} of {$itemCode} — only {$remaining} is unallocated (total on hand: {$item->quantity_on_hand})."];
+            return ['message' => "This transaction cannot be completed because it would result in negative inventory. Please verify the available stock quantity before proceeding. "
+                . "(Cannot allocate {$desiredQty} of {$itemCode} — only {$remaining} is unallocated, total on hand: {$item->quantity_on_hand}.)"];
         }
 
         return null;

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog,
@@ -75,7 +76,15 @@ export const JobCardDialog = ({
   calculatePendingJobQty,
 }: JobCardDialogProps) => {
   const { toast } = useToast();
+  const { hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState("components");
+  // Manual batch number entry is off by default — both the org setting and
+  // the user's permission must allow it before the checkbox can be
+  // unchecked. Fetched once when the dialog opens rather than threaded
+  // through Planning.tsx's props.
+  const [manualBatchEntryEnabledOrgWide, setManualBatchEntryEnabledOrgWide] = useState(false);
+  const canEnterManualBatch =
+    manualBatchEntryEnabledOrgWide && hasPermission("production.enter_manual_batch_number");
   const [jobData, setJobData] = useState({
     orderId: "",
     jobNumber: "",
@@ -99,6 +108,7 @@ export const JobCardDialog = ({
     completionDate: "",
     mrpNet: "0",
     lotNum: "",
+    autoGenerateBatch: true,
     buildSeq: "",
     task: "",
     alternate: "",
@@ -118,6 +128,14 @@ export const JobCardDialog = ({
   useEffect(() => {
     jobQuantityRef.current = jobData.quantity;
   }, [jobData.quantity]);
+
+  useEffect(() => {
+    if (!open) return;
+    axios
+      .get("/api/organization-settings")
+      .then((res) => setManualBatchEntryEnabledOrgWide(!!res.data?.job_batch_number_manual_entry_enabled))
+      .catch(() => setManualBatchEntryEnabledOrgWide(false));
+  }, [open]);
 
   const [operations, setOperations] = useState<any[]>([]);
   const [bomItems, setBomItems] = useState<any[]>([]);
@@ -425,6 +443,7 @@ const [opsLoaded, setOpsLoaded] = useState(false);
         completionDate: "",
         mrpNet: "0",
         lotNum: "",
+        autoGenerateBatch: true,
         buildSeq: "",
         task: "",
         alternate: "",
@@ -1740,15 +1759,48 @@ const checkAndLoadBom = async (code: string) => {
               <TabsContent value="lot" className="m-0">
                 <Card>
                   <CardContent className="p-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="flex items-center gap-3">
-                        <Label className="text-sm w-24">LOT Number</Label>
-                        <Input
-                          value={jobData.lotNum}
-                          onChange={(e) => setJobData({ ...jobData, lotNum: e.target.value })}
-                          className="flex-1"
+                    <div className="mb-4">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          id="auto-generate-batch"
+                          checked={jobData.autoGenerateBatch}
+                          disabled={!canEnterManualBatch}
+                          title={
+                            !canEnterManualBatch
+                              ? "Manual batch numbers require the \"Enter Manual Batch Number\" permission and must be enabled in Settings"
+                              : undefined
+                          }
+                          onCheckedChange={(checked) => {
+                            const isAuto = checked === true;
+                            setJobData({
+                              ...jobData,
+                              autoGenerateBatch: isAuto,
+                              lotNum: isAuto ? "" : jobData.lotNum,
+                            });
+                          }}
                         />
+                        <Label htmlFor="auto-generate-batch" className="text-sm cursor-pointer">
+                          Auto-generate batch number
+                        </Label>
                       </div>
+                      <p className="text-xs text-muted-foreground mt-1 ml-6">
+                        {jobData.autoGenerateBatch
+                          ? "The batch number is decided automatically when production output is received, not now."
+                          : "Used as the batch number when production output is received."}
+                      </p>
+                      {!jobData.autoGenerateBatch && (
+                        <div className="flex items-center gap-3 mt-2 ml-6">
+                          <Label className="text-sm w-24">Batch Number</Label>
+                          <Input
+                            value={jobData.lotNum}
+                            onChange={(e) => setJobData({ ...jobData, lotNum: e.target.value })}
+                            className="flex-1 max-w-xs"
+                            placeholder="e.g. B-2026-0001"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
                       <div className="flex items-center gap-3">
                         <Label className="text-sm w-24">Build Seq</Label>
                         <Input
