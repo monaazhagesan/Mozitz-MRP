@@ -47,6 +47,7 @@ import { MultiSelect } from "@/components/ui/multi-select";
 import ItemTransactionsTab from "@/components/inventory/ItemTransactionsTab";
 import JobMaterialIssueTab from "@/components/inventory/JobMaterialIssueTab";
 import StocktakesTab from "@/components/inventory/StocktakesTab";
+import AiCountTab from "@/components/inventory/AiCountTab";
 import StockAdjustmentsTab from "@/components/inventory/StockAdjustmentsTab";
 import MRPPlannerTab from "@/components/inventory/MRPPlannerTab";
 import BatchesTab from "@/components/inventory/BatchesTab";
@@ -1512,6 +1513,9 @@ const handleBulkDeallocate = async () => {
             <TabsTrigger value="stocktakes" className="data-[state=active]:bg-background">
               Stocktakes
             </TabsTrigger>
+            <TabsTrigger value="ai-count" className="data-[state=active]:bg-background">
+              AI Count
+            </TabsTrigger>
             <TabsTrigger value="issues" className="data-[state=active]:bg-background">
               Issues
             </TabsTrigger>
@@ -1532,6 +1536,10 @@ const handleBulkDeallocate = async () => {
 
           <TabsContent value="stocktakes" className="mt-4">
             <StocktakesTab />
+          </TabsContent>
+
+          <TabsContent value="ai-count" className="mt-4 p-6">
+            <AiCountTab />
           </TabsContent>
 
           <TabsContent value="issues" className="mt-4">

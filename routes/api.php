@@ -28,6 +28,7 @@ use App\Http\Controllers\OrganizationSettingsController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\StorageBinController;
 use App\Http\Controllers\DefaultLocationController;
+use App\Http\Controllers\AiCountController;
 use App\Http\Controllers\WarehouseStockController;
 use App\Http\Controllers\StockTransferController;
 use App\Http\Controllers\ItemBatchController;
@@ -431,6 +432,9 @@ Route::post('/stocktakes', [StocktakeController::class, 'store']);
 Route::get('/stocktakes/{id}', [StocktakeController::class, 'show']);
 Route::delete('/stocktakes/{id}', [StocktakeController::class, 'destroy']);
 Route::put('/stocktakes/{id}', [StocktakeController::class, 'update']);
+
+Route::post('/ai-count', [AiCountController::class, 'count']);
+Route::get('/ai-count/image/{path}', [AiCountController::class, 'image'])->name('ai-count.image');
 
 route::post('/stock-adjustments', [StockAdjustmentController::class, 'store']);
 route::get('/stock-adjustments', [StockAdjustmentController::class, 'index']);

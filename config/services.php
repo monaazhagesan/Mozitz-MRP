@@ -37,4 +37,10 @@ return [
         'redirect' => env('GOOGLE_REDIRECT_URI'),
     ],
 
+    'ai_count' => [
+        'url' => env('AI_COUNT_SERVICE_URL', 'http://127.0.0.1:8001'),
+        'key' => env('AI_COUNT_SERVICE_KEY'),
+        'timeout' => env('AI_COUNT_SERVICE_TIMEOUT', 30),
+    ],
+
 ];

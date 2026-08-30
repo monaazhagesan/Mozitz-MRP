@@ -4,3 +4,14 @@ dist/
 build/
 npm-debug.log
 *.log
+
+# AI service (Python)
+ai-service/.venv/
+**/__pycache__/
+*.pyc
+
+# Runtime uploads, not source
+storage/app/ai-counts/
+
+# Stray local archives
+*.zip
